@@ -12,8 +12,9 @@
 左栏吃掉 240 之后，写死格宽会让最右边露半截格子。
 
 双击图片走 viewer.ImageWindow（和顶栏「打开」同一个窗口），不是系统看图：
-截图工具双击一张图，八成是想接着标两笔、或者复制走。视频暂时交给系统播放器，
-等 video 插件做好再改成内置。
+截图工具双击一张图，八成是想接着标两笔、或者复制走。双击视频进内置播放器
+（video.VideoWindow），同目录的视频一起排上，用 ‹ › 翻 —— 不用跳到系统播放器
+再等它慢慢起。
 
 刷新时机：截图收尾时由 plugin 调 refresh()，不用定时器轮询磁盘。
 """
@@ -44,10 +45,10 @@ from core.i18n import T
 from core.paths import log
 
 from . import settings as S
+from .media import VIDEO_EXTS
 
 MAX_ITEMS = 300
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
-VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".avi")
 EXTS = IMAGE_EXTS + VIDEO_EXTS
 _THUMB = 160
 
@@ -592,16 +593,25 @@ class GalleryPage(QWidget):
                 out.append(p)
         return out
 
+    def _videos(self) -> list[str]:
+        """当前列表里的视频，顺序同上 —— 播放器的 ‹ › 按它翻。"""
+        out = []
+        for i in range(self.list.count()):
+            p = self._path(self.list.item(i))
+            if p and p.lower().endswith(VIDEO_EXTS):
+                out.append(p)
+        return out
+
     def _open_item(self, it: QListWidgetItem) -> None:
         p = self._path(it)
         if not p:
             return
         if p.lower().endswith(VIDEO_EXTS):
-            # 视频交给系统默认播放器 —— 等 video 插件做好再改成内置播放
-            try:
-                os.startfile(p)
-            except OSError as e:
-                self.api.status(str(e))
+            # 同目录的视频一起交给内置播放器，双击哪个就从哪个开始播
+            from .video import open_video
+
+            vids = self._videos() or [p]
+            open_video(vids, self.api, index=_index_of(vids, p))
             return
         # 图片进内置标注窗口。整份列表一起交过去，才能在窗口里左右翻
         from .viewer import open_paths
@@ -611,7 +621,7 @@ class GalleryPage(QWidget):
             self.api.status(T("Cannot open this image"))
 
     def _open_many(self, paths) -> None:
-        """右键「打开」可能一次选中好几个：图片批量进窗口，视频各开各的。"""
+        """右键「打开」可能一次选中好几个：图片批量进窗口，视频进播放器。"""
         imgs = [p for p in paths if not p.lower().endswith(VIDEO_EXTS)]
         vids = [p for p in paths if p.lower().endswith(VIDEO_EXTS)]
         if imgs:
@@ -619,11 +629,10 @@ class GalleryPage(QWidget):
 
             n = open_paths(imgs, self.api, index=0)
             self.api.status(T("Opened {n} images").format(n=n))
-        for p in vids:
-            try:
-                os.startfile(p)
-            except OSError as e:
-                self.api.status(str(e))
+        if vids:
+            from .video import open_video
+
+            open_video(vids, self.api, index=0)
 
     def _menu(self, pos) -> None:
         items = self.list.selectedItems()

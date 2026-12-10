@@ -181,3 +181,132 @@ def fit_icon(color: str = "#C9C9D6") -> QIcon:
     p.setBrush(QColor(color))
     p.drawRoundedRect(QRectF(9.0 - half, 9.0 - half, 2 * half, 2 * half), 0.8, 0.8)
     return _done(pm, p)
+
+
+# ---------------------------------------------------------------- 播放器
+# 播放器的按钮是实心图形（三角形 / 竖条 / 喇叭），不是 1.9 的线条画法：
+# 视频区是纯黑的，描边图标在暗底上几乎看不见，填充块才跳得出来。
+def play_icon(color: str = "#E6E6F0") -> QIcon:
+    pm, p = _canvas(color=color)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(color))
+    p.drawPolygon(QPolygonF([
+        QPointF(5.4, 3.4), QPointF(14.6, 9.0), QPointF(5.4, 14.6),
+    ]))
+    return _done(pm, p)
+
+
+def pause_icon(color: str = "#E6E6F0") -> QIcon:
+    pm, p = _canvas(color=color)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(color))
+    p.drawRoundedRect(QRectF(5.2, 3.4, 3.0, 11.2), 1.0, 1.0)
+    p.drawRoundedRect(QRectF(9.8, 3.4, 3.0, 11.2), 1.0, 1.0)
+    return _done(pm, p)
+
+
+def replay_icon(color: str = "#E6E6F0") -> QIcon:
+    """播完的「再看一遍」：几乎整圈的弧 + 箭头，中间一个实心三角。
+
+    弧开口朝右上、箭头在开口处 —— 和 rotate_icon 的方向感一致，不会认成
+    「刷新页面」。
+    """
+    import math
+
+    pm, p = _canvas(color=color)
+    r = 5.4
+    rect = QRectF(9.0 - r, 9.0 - r, 2 * r, 2 * r)
+    p.drawArc(rect, int(60 * 16), int(-300 * 16))
+    a = math.radians(60)
+    tip = QPointF(9.0 + r * math.cos(a), 9.0 - r * math.sin(a))
+    dx, dy = math.sin(a), math.cos(a)          # 顺时针的切线
+    head = QPolygonF([
+        tip + QPointF(dx * 3.4, dy * 3.4),
+        tip + QPointF(-dy * 2.4, dx * 2.4),
+        tip + QPointF(dy * 2.4, -dx * 2.4),
+    ])
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(color))
+    p.drawPolygon(head)
+    p.setBrush(QColor(color))
+    p.drawPolygon(QPolygonF([
+        QPointF(7.4, 6.6), QPointF(7.4, 11.4), QPointF(11.2, 9.0),
+    ]))
+    return _done(pm, p)
+
+
+def volume_icon(color: str = "#E6E6F0", muted: bool = False) -> QIcon:
+    """喇叭 + 两道声波；静音时声波换成叉。"""
+    pm, p = _canvas(color=color)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(color))
+    p.drawPolygon(QPolygonF([
+        QPointF(3.2, 7.2), QPointF(5.6, 7.2), QPointF(8.6, 4.0),
+        QPointF(8.6, 14.0), QPointF(5.6, 10.8), QPointF(3.2, 10.8),
+    ]))
+    pen = p.pen()
+    pen.setWidthF(1.8)
+    pen.setColor(QColor(color))
+    pen.setCapStyle(Qt.RoundCap)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    if muted:
+        p.drawLine(QPointF(11.2, 6.6), QPointF(15.4, 11.4))
+        p.drawLine(QPointF(15.4, 6.6), QPointF(11.2, 11.4))
+    else:
+        p.drawArc(QRectF(7.4, 5.4, 5.0, 7.2), int(-60 * 16), int(120 * 16))
+        p.drawArc(QRectF(7.0, 3.2, 8.0, 11.6), int(-55 * 16), int(110 * 16))
+    return _done(pm, p)
+
+
+def frame_step_icon(color: str = "#E6E6F0", back: bool = False) -> QIcon:
+    """逐帧：实心三角 + 一根竖线（▶| / |◀）。
+
+    必须和翻集用的 chevron 区分开：cheveon 是细折线箭头，逐帧带竖线且是
+    实心块 —— 挨着放也不会认错「换片」和「挪一帧」。
+    """
+    pm, p = _canvas(color=color)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(color))
+    if back:
+        p.drawPolygon(QPolygonF([
+            QPointF(12.2, 3.8), QPointF(12.2, 14.2), QPointF(5.2, 9.0),
+        ]))
+        p.drawRect(QRectF(3.2, 3.6, 1.8, 10.8))
+    else:
+        p.drawPolygon(QPolygonF([
+            QPointF(5.8, 3.8), QPointF(5.8, 14.2), QPointF(12.8, 9.0),
+        ]))
+        p.drawRect(QRectF(13.0, 3.6, 1.8, 10.8))
+    return _done(pm, p)
+
+
+def grab_icon(color: str = "#E6E6F0") -> QIcon:
+    """取帧：相机。机身 + 顶部取景凸起 + 镜头，18px 下也能认出是相机。"""
+    pm, p = _canvas(color=color)
+    p.drawRoundedRect(2.6, 5.8, 12.8, 9.0, 1.8, 1.8)
+    p.drawPolyline([
+        QPointF(6.6, 5.8), QPointF(7.5, 3.6), QPointF(10.5, 3.6), QPointF(11.4, 5.8),
+    ])
+    p.drawEllipse(QPointF(9.0, 10.3), 2.9, 2.9)
+    return _done(pm, p)
+
+
+def fullscreen_icon(color: str = "#E6E6F0", exit_: bool = False) -> QIcon:
+    """全屏：四角朝外扩；退出全屏：四角朝内收。
+
+    只在「顶点放哪、臂朝哪」上区分两种状态 —— 额外加斜线的话，18px 下
+    四根斜线和四角的臂会糊成一片雪花。
+    """
+    pm, p = _canvas(color=color)
+    outer, inner, arm = 2.8, 6.4, 3.6
+    for sx, sy in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
+        # 进入全屏 = 四角括号（顶点贴着角、臂朝画面里）；退出全屏 = 顶点往中间挪、
+        # 臂朝角，看起来像四个角在往里收
+        base = inner if exit_ else outer
+        ax = base if sx > 0 else 18.0 - base
+        ay = base if sy > 0 else 18.0 - base
+        dx, dy = (-sx, -sy) if exit_ else (sx, sy)
+        p.drawLine(QPointF(ax, ay), QPointF(ax + dx * arm, ay))
+        p.drawLine(QPointF(ax, ay), QPointF(ax, ay + dy * arm))
+    return _done(pm, p)

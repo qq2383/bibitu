@@ -1,0 +1,26 @@
+__pycache__/
+*.py[cod]
+bibitu.log
+settings.json
+settings.json.tmp
+.venv/
+venv/
+.idea/
+.vscode/
+*.spec
+dist/
+build/
+dist_one/
+dist_green/
+build_one/
+build_green_dir/
+frozen_dist*/
+frozen_build*/
+
+# 录屏 / 视频素材不进版本库
+*.mp4
+*.mov
+*.avi
+*.mkv
+screen-rec/
+rec/

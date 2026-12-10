@@ -1,0 +1,14 @@
+{
+  "_name": "简体中文",
+  "_version": 1,
+  "_base": "",
+  "_readme": "demo 插件自己的词条。壳已有的词条不用在这里重复，重了也顶不掉。",
+  "Say hello": "说句话",
+  "Demo panel": "示例子菜单",
+  "Demo page": "示例页",
+  "Plugin demo": "插件示例",
+  "Click me": "点我",
+  "Hi from the demo plugin": "demo 插件来打个招呼",
+  "This page is provided by the demo plugin": "这一页是 demo 插件提供的",
+  "Plugin: hello": "插件：你好"
+}

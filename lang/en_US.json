@@ -1,0 +1,7 @@
+{
+  "_name": "English",
+  "_version": 1,
+  "_base": "",
+  "_author": "",
+  "_readme": "Source language — the keys are the English text written in the program, so this file needs no entries. It only tells the app what to call this language in the list. Copy _template.json and rename it to <code>.json to add another language."
+}

@@ -1,0 +1,23 @@
+{
+  "_name": "Language name in its own words — e.g. 日本語 / Português (Brasil) / Deutsch",
+  "_version": 1,
+  "_base": "",
+  "_author": "your name (optional)",
+  "_readme": "1) Rename this file to <code>.json — ja_JP.json, pt_BR.json, de_DE.json. The file name IS the code. 2) Keys starting with _ are metadata. Everything else: left side is the English source string (do not change), right side is your translation. 3) Missing entries fall back to English (or to _base if you set one). 4) Drop the file into the lang/ folder next to the program; it shows up in the Language menu without a rebuild.",
+  "Ready": "",
+  "Settings": "",
+  "Capture": "",
+  "Open Bibitu": "",
+  "Settings…": "",
+  "Quit": "",
+  "Theme": "",
+  "Language": "",
+  "Follow system": "",
+  "Dark": "",
+  "Light": "",
+  "Cream": "",
+  "Pink": "",
+  "Screenshot module is not connected yet": "",
+  "Settings window is not built yet": "",
+  "Only the shell is here — main window and tray": ""
+}

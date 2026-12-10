@@ -1,0 +1,272 @@
+"""插件 API 门面。
+
+壳对外只暴露这一层：插件拿到一个 `ShellAPI`，往四个注册点里塞东西，
+**看不到 MainWindow / Tray 的任何内部**。这样壳改布局时插件不会跟着崩，
+插件也没法一句话把别人的页面拆掉。
+
+四个注册点：
+
+    api.tray_menu      托盘右键菜单      → app.menus.TRAY_MENU
+    api.settings_menu  齿轮设置菜单      → app.menus.SETTINGS_MENU
+    api.bar            顶栏按钮          → BAR
+    api.pages          主界面内容页      → PAGES
+
+另外给了状态栏、日志、主题/语言变化的回调，以及当前配色 —— 插件图标
+必须能跟着主题换色，否则切到浅色主题白图标直接看不见。
+
+注册的东西都带 owner（插件目录名），出错能定位到人、禁用时能整批撤。
+API 版本号变了就说明有不兼容改动，壳会跳过装不上的插件而不是硬跑。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QWidget
+
+from . import theme as th
+from .i18n import T
+from .menus import SETTINGS_MENU, TRAY_MENU, Registry
+from .paths import log
+
+API_VERSION = 2          # 插件在 plugin.py 里声明自己要的版本，对不上就不装
+
+
+def _now(v: Any) -> Any:
+    return v() if callable(v) else v
+
+
+# ------------------------------------------------------------------ 顶栏按钮
+@dataclass
+class BarItem:
+    key: str
+    section: str                 # left / right
+    order: int
+    owner: str
+    text: Any                    # str | callable（当 tooltip 用）
+    callback: Callable[[], None]
+    icon: Callable[[], QIcon] | None = None
+    visible: Callable[[], bool] | None = None
+    enabled: Callable[[], bool] | None = None
+
+
+class BarRegistry:
+    """顶栏按钮表。每次重建顶栏时整表读一遍，所以注册时机随意。
+
+    分区：left 靠左、right 靠右（齿轮永远在最右）。
+    """
+
+    sections = ("left", "right")
+
+    def __init__(self) -> None:
+        self._items: dict[str, BarItem] = {}
+        self._seq = 0
+
+    def add(
+        self,
+        text: Any,
+        callback: Callable[[], None],
+        *,
+        key: str | None = None,
+        section: str = "left",
+        order: int = 100,
+        owner: str = "",
+        icon: Callable[[], QIcon] | None = None,
+        visible: Callable[[], bool] | None = None,
+        enabled: Callable[[], bool] | None = None,
+    ) -> str:
+        if section not in self.sections:
+            raise ValueError(f"bar: 未知分区 {section!r}，可用 {self.sections}")
+        self._seq += 1
+        k = key or f"bar#{self._seq}"
+        self._items[k] = BarItem(
+            key=k, section=section, order=int(order), owner=owner,
+            text=text, callback=callback, icon=icon, visible=visible, enabled=enabled,
+        )
+        return k
+
+    def remove(self, key: str) -> bool:
+        return self._items.pop(key, None) is not None
+
+    def remove_owner(self, owner: str) -> int:
+        if not owner:
+            return 0
+        hit = [k for k, e in self._items.items() if e.owner == owner]
+        for k in hit:
+            del self._items[k]
+        return len(hit)
+
+    def items(self) -> list[BarItem]:
+        out = [e for e in self._items.values() if e.visible is None or _now(e.visible)]
+        return sorted(out, key=lambda e: (self.sections.index(e.section), e.order))
+
+
+# ------------------------------------------------------------------ 内容页
+@dataclass
+class PageItem:
+    key: str
+    order: int
+    owner: str
+    title: Any
+    factory: Callable[[], QWidget]
+    visible: Callable[[], bool] | None = None
+
+
+class PageRegistry:
+    """主界面内容页。一张页 = 一个 key + 一个标题 + 一个 widget 工厂。
+
+    传工厂不传实例：插件加载时窗口可能还没建，且页要能延迟到真正显示时再创建。
+    页数 > 1 时壳会在顶栏下面长出一条切换条，只有一页时它不出现。
+    """
+
+    def __init__(self) -> None:
+        self._items: dict[str, PageItem] = {}
+        self._seq = 0
+
+    def add(
+        self,
+        title: Any,
+        factory: Callable[[], QWidget],
+        *,
+        key: str | None = None,
+        order: int = 100,
+        owner: str = "",
+        visible: Callable[[], bool] | None = None,
+    ) -> str:
+        self._seq += 1
+        k = key or f"page#{self._seq}"
+        self._items[k] = PageItem(
+            key=k, order=int(order), owner=owner,
+            title=title, factory=factory, visible=visible,
+        )
+        return k
+
+    def remove(self, key: str) -> bool:
+        return self._items.pop(key, None) is not None
+
+    def remove_owner(self, owner: str) -> int:
+        if not owner:
+            return 0
+        hit = [k for k, e in self._items.items() if e.owner == owner]
+        for k in hit:
+            del self._items[k]
+        return len(hit)
+
+    def items(self) -> list[PageItem]:
+        out = [e for e in self._items.values() if e.visible is None or _now(e.visible)]
+        return sorted(out, key=lambda e: e.order)
+
+
+BAR = BarRegistry()
+PAGES = PageRegistry()
+
+
+# ------------------------------------------------------------------ 带 owner 的包装
+class _BoundMenu:
+    """把 Registry 包一层，注册时自动带上 owner。"""
+
+    def __init__(self, reg: Registry, owner: str) -> None:
+        self._reg = reg
+        self._owner = owner
+
+    def add(self, *a: Any, **kw: Any) -> str:
+        kw["owner"] = self._owner
+        return self._reg.add(*a, **kw)
+
+    def add_menu(self, *a: Any, **kw: Any) -> "_BoundMenu":
+        kw["owner"] = self._owner
+        return _BoundMenu(self._reg.add_menu(*a, **kw), self._owner)
+
+    def remove(self, key: str) -> bool:
+        return self._reg.remove(key)
+
+
+class _BoundBar:
+    def __init__(self, owner: str) -> None:
+        self._owner = owner
+
+    def add(self, *a: Any, **kw: Any) -> str:
+        kw["owner"] = self._owner
+        return BAR.add(*a, **kw)
+
+    def remove(self, key: str) -> bool:
+        return BAR.remove(key)
+
+
+class _BoundPages:
+    def __init__(self, owner: str) -> None:
+        self._owner = owner
+
+    def add(self, *a: Any, **kw: Any) -> str:
+        kw["owner"] = self._owner
+        return PAGES.add(*a, **kw)
+
+    def remove(self, key: str) -> bool:
+        return PAGES.remove(key)
+
+
+# ------------------------------------------------------------------ 门面
+class ShellAPI:
+    """插件看到的全部东西。"""
+
+    def __init__(self, owner: str, shell: Any) -> None:
+        self.owner = owner
+        self._shell = shell
+
+        self.tray_menu = _BoundMenu(TRAY_MENU, owner)
+        self.settings_menu = _BoundMenu(SETTINGS_MENU, owner)
+        self.bar = _BoundBar(owner)
+        self.pages = _BoundPages(owner)
+
+    # ---- 翻译 / 日志 / 状态
+    def t(self, text: str) -> str:
+        return T(text)
+
+    def log(self, msg: str) -> None:
+        log(f"[{self.owner}] {msg}")
+
+    def status(self, text: str) -> None:
+        """底栏提示。插件别自己弹窗，先在这里说一句。"""
+        try:
+            self._shell.window.set_status(text)
+        except Exception:
+            pass
+
+    def icon(self, path: str) -> QIcon:
+        return QIcon(path)
+
+    # ---- 外观
+    @property
+    def theme_id(self) -> str:
+        return self._shell.theme_id
+
+    @property
+    def palette(self) -> th.Palette:
+        return self._shell.palette
+
+    def on_theme_changed(self, cb: Callable[[th.Palette], None]) -> None:
+        """切主题后回调。插件图标要在里面按新配色重画，否则浅色主题下糊掉。"""
+        self._shell.theme_hooks.append((self.owner, cb))
+
+    def on_language_changed(self, cb: Callable[[str], None]) -> None:
+        self._shell.language_hooks.append((self.owner, cb))
+
+    def off_theme_changed(self, cb: Callable) -> None:
+        """动态创建的页面销毁前记得撤掉回调，别留悬挂引用。
+
+        注意：整个插件被卸掉时壳会自动清（按 owner），这里只管页面级的手动撤销。
+        """
+        self._shell.theme_hooks[:] = [
+            (o, c) for (o, c) in self._shell.theme_hooks if c is not cb
+        ]
+
+    def off_language_changed(self, cb: Callable) -> None:
+        self._shell.language_hooks[:] = [
+            (o, c) for (o, c) in self._shell.language_hooks if c is not cb
+        ]
+
+    # ---- 手动触发一次刷新（注册完想让 UI 立刻出现时用）
+    def refresh(self) -> None:
+        self._shell.refresh_ui()

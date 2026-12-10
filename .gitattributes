@@ -1,0 +1,25 @@
+# 换行统一（仓库 core.autocrlf=true，不写死规则的话 .py 迟早被换成 CRLF，
+# 一 checkout 就整片翻红）
+#
+# 代码一律 LF：Python 源码、语言包 JSON
+# Windows 上要双击/被系统直接读的保持 CRLF：批处理、README
+* text=auto
+
+*.py    text eol=lf
+*.json  text eol=lf
+
+# 这两个是本文件，别让 autocrlf 反过来把它们改成 CRLF
+.gitattributes text eol=lf
+.gitignore     text eol=lf
+
+*.bat   text eol=crlf
+*.txt   text eol=crlf
+*.md    text eol=crlf
+
+# 二进制，别做任何换行/文本转换
+*.png   binary
+*.ico   binary
+*.jpg   binary
+*.jpeg  binary
+*.exe   binary
+*.dll   binary

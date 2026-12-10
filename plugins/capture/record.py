@@ -1,0 +1,213 @@
+"""录屏流程：框选 → 确认条 → 录 → 停止 → 存成 mp4。
+
+老项目里这段散在 App 类的六个方法里（`record_screen` / `_ask_record` /
+`_begin_record` / `_start_record` / `_on_rec_done` / `_restore_after_record`），
+抽成一个对象，因为壳里没有 App 那个大杂烩可挂。
+
+流程里有两处「等一拍」是必须的，不是随手加的延时：
+
+    框完后 200ms 才弹确认条   —— 遮罩刚收，Windows 还要一两帧才把桌面还原，
+                                 立刻弹会叠在遮罩残影上
+    点开始后 160ms 才开录     —— 同上，确认条自己也会进第一帧
+
+录制本身（Recorder / Grabber / RecordBar / RecordPrompt）是 recorder.py 原样
+搬过来的，一行没改；这里只负责把它们串起来。
+"""
+
+from __future__ import annotations
+
+import os
+
+from PySide6.QtCore import QObject, QRect, QTimer
+from PySide6.QtWidgets import QApplication
+
+from core.i18n import T
+from core.paths import log
+
+from . import naming
+from . import recorder
+from . import settings as CFG
+from .overlay import Overlay
+
+
+class RecordingFlow(QObject):
+    """一个 app 只会有一个（录制期间遮罩、确认条、控制条都靠它持有引用）。"""
+
+    def __init__(self, api, on_finish) -> None:
+        super().__init__()
+        self.api = api
+        self.on_finish = on_finish      # 回调：刷新图库 + 把主窗叫回来
+
+        self._overlay = None
+        self._prompt = None
+        self._rec = None
+        self._bar = None
+        self._rect = QRect()
+        self._title = ""
+        self._pending = False
+
+    # ------------------------------------------------------------------ 状态
+    def is_recording(self) -> bool:
+        return self._rec is not None and self._rec.is_recording()
+
+    def is_busy(self) -> bool:
+        """确认条开着、或者正等那 160ms。这期间再按按钮 = 取消，不叠遮罩。"""
+        return self._prompt is not None or self._pending or self._overlay is not None
+
+    # ------------------------------------------------------------------ 入口
+    def toggle(self) -> None:
+        """顶栏/托盘那个「录屏」按钮。录制中再点 = 停止。"""
+        if self.is_recording():
+            self._rec.stop()
+            return
+        if self.is_busy():
+            self._cancel()
+            return
+        self._open_overlay()
+
+    def _open_overlay(self) -> None:
+        app = QApplication.instance()
+        if app is not None:
+            app.processEvents()
+        try:
+            self._overlay = Overlay(record_mode=True)
+        except Exception as e:
+            log(f"[capture] 录制遮罩创建失败: {e}")
+            self.api.status(f"{T('Recording failed')}: {e}")
+            return
+        self._overlay.area_selected.connect(self._on_area)
+        self._overlay.finished.connect(self._on_overlay_closed)
+        self._overlay.show()
+        self._overlay.raise_()
+        self._overlay.activateWindow()
+        self._overlay.setFocus()
+        self.api.status(T("Drag to choose the area to record"))
+
+    # ------------------------------------------------------------------ 遮罩回调
+    def _on_area(self, rect: QRect, title: str) -> None:
+        self._rect = QRect(rect)
+        self._title = title or ""
+        QTimer.singleShot(200, self._ask)
+
+    def _on_overlay_closed(self) -> None:
+        # 框完也会走 finished（Overlay.close_overlay 自己发的），
+        # 只有「一块都没框就退出」这种情况 _rect 才是空的
+        self._overlay = None
+        if self._rect.isNull() and self._prompt is None and not self._pending:
+            self.api.status(T("Recording cancelled"))
+            self.on_finish(False)
+
+    def _ask(self) -> None:
+        rect = QRect(self._rect)
+        if rect.width() < 32 or rect.height() < 32:
+            self._rect = QRect()
+            self.api.status(T("Selection too small to record"))
+            self.on_finish(False)
+            return
+        self._close_prompt()
+        self._prompt = recorder.RecordPrompt(rect)
+        self._prompt.start_requested.connect(self._begin)
+        self._prompt.cancel_requested.connect(self._cancel)
+        self._prompt.place(rect)
+
+    def _cancel(self) -> None:
+        self._close_prompt()
+        self._close_overlay()
+        self._rect = QRect()
+        log("[capture] 录屏取消（未开始）")
+        self.api.status(T("Recording cancelled"))
+        self.on_finish(False)
+
+    def _close_prompt(self) -> None:
+        p = self._prompt
+        self._prompt = None
+        if p is not None:
+            try:
+                p.hide()
+                p.deleteLater()
+            except Exception:
+                pass
+
+    def _close_overlay(self) -> None:
+        ov = self._overlay
+        self._overlay = None
+        if ov is not None:
+            try:
+                ov.close_overlay()
+            except Exception:
+                pass
+
+    def _begin(self) -> None:
+        rect = QRect(self._rect)
+        self._rect = QRect()
+        self._close_prompt()
+        if rect.width() < 32 or rect.height() < 32:
+            self.on_finish(False)
+            return
+        self._pending = True
+        QTimer.singleShot(160, lambda: self._start(rect))
+
+    # ------------------------------------------------------------------ 录制
+    def _start(self, rect: QRect) -> None:
+        self._pending = False
+        if self.is_recording():
+            return
+        folder = CFG.ensure_save_dir()
+        path = naming.unique_path(
+            folder,
+            CFG.load().get("filename_template", naming.DEFAULT_TEMPLATE),
+            ext=".mp4",
+            title=self._title,
+        )
+        if self._rec is None:
+            self._rec = recorder.Recorder(self)
+            self._rec.finished.connect(self._on_done)
+            self._rec.failed.connect(self._on_failed)
+        err = self._rec.start(rect, path)
+        if err:
+            log(f"[capture] 录屏无法开始: {err}")
+            self.api.status(T("Recording failed: {err}").format(err=err))
+            self.on_finish(False)
+            return
+
+        self._bar = recorder.RecordBar()
+        self._bar.stop_requested.connect(self._rec.stop)
+        self._rec.progress.connect(self._bar.set_elapsed)
+        self._bar.place(rect)
+        log(
+            f"[capture] 录屏开始 {rect.width()}x{rect.height()} "
+            f"@({rect.x()},{rect.y()}) -> {path}"
+        )
+        self.api.status(T("Recording… click Stop when you're done"))
+
+    def _on_done(self, path: str, hit_limit: bool) -> None:
+        self._close_bar()
+        name = os.path.basename(path)
+        try:
+            mb = os.path.getsize(path) / 1048576.0
+        except OSError:
+            mb = 0.0
+        log(f"[capture] 录屏结束 {path} ({mb:.1f} MB)")
+        if hit_limit:
+            self.api.status(T("Hit the 10-minute limit · saved {name}").format(name=name))
+        else:
+            self.api.status(
+                T("Saved {name} · {size} MB").format(name=name, size="%.1f" % mb)
+            )
+        self.on_finish(True)
+
+    def _on_failed(self, msg: str) -> None:
+        self._close_bar()
+        log(f"[capture] 录屏失败: {msg}")
+        self.api.status(T("Recording failed: {err}").format(err=msg))
+        self.on_finish(False)
+
+    def _close_bar(self) -> None:
+        b = self._bar
+        self._bar = None
+        if b is not None:
+            try:
+                b.hide()
+                b.deleteLater()
+            except Exception:
+                pass

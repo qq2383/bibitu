@@ -1,8 +1,10 @@
 """主窗口。
 
-当前形态（2026-12-10 两轮反馈后）：**顶栏只有一颗设置齿轮 + 空内容区 + 底栏**。
-截图/录屏/打开/播放链接那些入口全部去掉 —— 用户明确说不要；等真做功能时
-再按需加回来，不要先摆一排假按钮。
+当前形态（2026-12-10）：**顶栏（插件按钮 + 设置齿轮）+ 内容页 + 底栏**。
+
+壳自己**不摆侧栏** —— 主窗口的左侧栏是图库页自己建的，跟 bibitu_old 的
+gallery.py 对齐（那边侧栏放「位置 / 文件夹」，是页面内部的控件）。壳只保留
+页面栈；页数 > 1 时顶栏下面会长出一条横向切换条，只有一页时不出现。
 
 齿轮菜单的主体在外观与语言：主题 4 套 + 语言（跟系统 / 已装的语言包）。
 菜单内容由 app.menus.SETTINGS_MENU 驱动 —— 本窗口只注册自己的固定项
@@ -79,6 +81,9 @@ class MainWindow(QWidget):
         self._register_defaults()
         self._restore_geometry()
 
+        # 壳不摆侧栏：主窗口的左侧栏属于图库页自己（跟 bibitu_old 的 gallery
+        # 对齐 —— 那边侧栏是「位置 / 文件夹」，是在页面里面建的）。壳只管
+        # 顶栏、页面栈、底栏三段。
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
@@ -156,8 +161,10 @@ class MainWindow(QWidget):
         ic = _val(item.icon) if item.icon is not None else None
         if isinstance(ic, QIcon) and not ic.isNull():
             b.setIcon(ic)
-            b.setIconSize(QSize(18, 18))
-            b.setFixedSize(32, 32)
+            # 24 而不是 18：顶栏是主入口，18 的细线在深色底上不够跳（用户提的）。
+            # 顶栏 48 高、上下各 8 边距，剩 32 装得下 24 的图标，上下各留 4
+            b.setIconSize(QSize(24, 24))
+            b.setFixedSize(36, 32)
             b.setToolTip(str(_val(item.text)))
         else:
             b.setText(str(_val(item.text)))
@@ -302,8 +309,8 @@ class MainWindow(QWidget):
             self._page_index[it.key] = w
             self.stack.addWidget(w)
 
-        self._rebuild_tabs(items)
         self._ensure_current(items)
+        self._rebuild_tabs(items)
 
     def _rebuild_tabs(self, items=None) -> None:
         items = PAGES.items() if items is None else items

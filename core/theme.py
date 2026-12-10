@@ -262,4 +262,46 @@ QMenu::indicator:checked {{
     background: {p.accent};
     border-radius: 6px;
 }}
+
+/* ---- 对话框（插件设置窗用） ----------------------------------------
+   壳自己的窗口靠 #main / #topbar 的 objectName 上色，对话框是插件临时建
+   的、拿不到这些名字，不补这一段的话会变成系统默认的浅灰窗口，深色主题
+   下像另一个程序的弹窗。 */
+QDialog {{ background: {p.bg}; }}
+QDialog QLabel {{ color: {p.text}; font-size: 13px; }}
+QDialog QCheckBox {{ color: {p.text}; font-size: 13px; spacing: 8px; }}
+QCheckBox::indicator {{
+    width: 15px;
+    height: 15px;
+    border-radius: 4px;
+    border: 1px solid {p.line};
+    background: {p.surf};
+}}
+QCheckBox::indicator:checked {{
+    background: {p.accent};
+    border-color: {p.accent};
+}}
+QLineEdit {{
+    background: {p.surf};
+    color: {p.text};
+    border: 1px solid {p.line};
+    border-radius: 7px;
+    padding: 0 10px;
+    min-height: 28px;
+    font-size: 13px;
+    selection-background-color: {p.accent};
+    selection-color: #FFFFFF;
+}}
+QLineEdit:focus {{ border: 1px solid {p.accent}; }}
+QPushButton#hotkey {{
+    background: {p.surf};
+    color: {p.text};
+    border: 1px solid {p.line};
+    border-radius: 7px;
+    min-height: 30px;
+    font-size: 13px;
+}}
+QPushButton#hotkey:hover {{ background: {p.surf_hover}; }}
+QPushButton#hotkey:focus {{ border: 1px solid {p.accent}; }}
+QFrame#rule {{ background: {p.line}; border: none; }}
 """

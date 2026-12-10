@@ -1,0 +1,472 @@
+"""截图插件 —— 这个 app 的主打功能。
+
+搬自 bibitu_old，装配关系原样保留：
+
+    全局热键  →  Overlay（全屏遮罩）
+                  └─ 底图 = 整屏截图（grabWindow）
+                  └─ 标注/取字/撤销/导出 = editor.AnnoEditor（1400 行，一行没改）
+                  └─ 收尾 = after_copy / after_save / after_pin
+
+插件这边只负责三件壳相关的事：
+
+1. 把 Overlay 挂到托盘菜单和两颗热键上
+2. 截图前把主窗口藏掉（否则每张截图都带着自己的窗口），收尾再叫回来
+3. 热键注册失败要说人话（被输入法/别的软件占了是最常见的原因）
+
+热键用 Win32 RegisterHotKey —— 截图工具必须在别的程序在前台时也能响应，
+Qt 的 QShortcut 做不到这一点。
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication
+
+from core.paths import log
+
+from . import settings as CFG
+from .hotkeys import HotkeyFilter
+from .hotkeys import register as hk_register
+from .hotkeys import unregister as hk_unregister
+from .overlay import Overlay
+
+API_VERSION = 2
+
+# 注册 id 用两个不常见的值，避免和别的程序撞（RegisterHotKey 的 id 只在
+# 本进程内唯一，但排查问题时一眼能认出来是谁）
+HK_MAIN = 0xB1B1
+HK_DELAY = 0xB1B2
+
+DELAY_SECONDS = 3
+
+_api = None
+_overlay = None
+_gallery = None
+_filter: HotkeyFilter | None = None
+_main_hidden = False
+_flow = None
+
+
+# ------------------------------------------------------------------ 主窗口
+def _win():
+    """壳的主窗口。插件不该碰壳内部，但「截图时先躲起来」只有壳知道窗口在哪。"""
+    return getattr(getattr(_api, "_shell", None), "window", None)
+
+
+def _hide_main() -> None:
+    global _main_hidden
+    w = _win()
+    if w is not None and w.isVisible():
+        w.hide()
+        _main_hidden = True
+
+
+def _show_main() -> None:
+    global _main_hidden
+    if not _main_hidden:
+        return
+    _main_hidden = False
+    w = _win()
+    if w is None:
+        return
+    try:
+        w.show()
+        w.raise_()
+        w.activateWindow()
+    except Exception as e:
+        log(f"[capture] 主窗口恢复失败: {e}")
+
+
+# ------------------------------------------------------------------ 录屏 / 打开
+def _record() -> None:
+    """顶栏/托盘那个「录屏」。录制中再点 = 停止（不藏主窗，主窗早藏过了）。"""
+    global _flow
+    if _flow is None:
+        from .record import RecordingFlow
+
+        _flow = RecordingFlow(_api, _on_record_finish)
+
+    starting = not _flow.is_busy() and not _flow.is_recording()
+    if starting:
+        # 遮罩抓整屏，主窗留着等于把录像带进自己的窗口
+        _hide_main()
+        app = QApplication.instance()
+        if app is not None:
+            app.processEvents()
+    _flow.toggle()
+
+
+def _on_record_finish(ok: bool) -> None:
+    """录制结束（或取消）。录成功了把主窗叫回来 —— 用户等了半天要看成品。"""
+    if ok and _gallery is not None:
+        try:
+            _gallery.refresh()
+        except Exception as e:
+            log(f"[capture] 图库刷新失败: {e}")
+    _show_main()
+
+
+def _open_image() -> None:
+    from .viewer import ask_and_open
+
+    n = ask_and_open(_win(), _api)
+    if n:
+        _api.status(_api.t("Opened {n} images").format(n=n))
+
+
+def _bar_icon(fn):
+    """顶栏图标。壳重建顶栏时会重新调一次，所以颜色永远跟当前主题走。"""
+    return lambda: fn(_api.palette.icon)
+
+
+# ------------------------------------------------------------------ 图库排布菜单
+# 键要和 settings.SORTS 对齐（那边是白名单，写错了会被打回默认）
+_SORT_LABELS = (
+    ("date_desc", "Newest first"),
+    ("date_asc", "Oldest first"),
+    ("name_asc", "Name A → Z"),
+    ("name_desc", "Name Z → A"),
+    ("size_desc", "Largest first"),
+    ("size_asc", "Smallest first"),
+)
+_THUMB_LABELS = ((110, "Small"), (160, "Medium"), (220, "Large"))
+
+
+def _popup_menu(build) -> None:
+    """在鼠标处弹一个现建的菜单。
+
+    用鼠标位置而不是按钮位置：顶栏按钮是壳建的，回调里拿不到它。
+    点按钮那一刻鼠标就在按钮上，位置是准的。
+    """
+    from PySide6.QtGui import QCursor
+    from PySide6.QtWidgets import QMenu
+
+    m = QMenu(_win())
+    build(m)
+    m.exec(QCursor.pos())
+    # 每点一次现建一个。deleteLater 交给事件循环收，菜单不是每帧重建的东西，
+    # 攒不出壳里那种「重建 55 次要稳定」的问题
+    m.deleteLater()
+
+
+def _sort_menu() -> None:
+    cur = CFG.load().get("gallery_sort", "date_desc")
+
+    def build(m):
+        for key, label in _SORT_LABELS:
+            a = m.addAction(_api.t(label))
+            a.setCheckable(True)
+            a.setChecked(key == cur)
+            a.triggered.connect(lambda _=False, k=key: _set_sort(k))
+
+    _popup_menu(build)
+
+
+def _thumb_menu() -> None:
+    cur = int(CFG.load().get("gallery_thumb", 160) or 160)
+
+    def build(m):
+        for px, label in _THUMB_LABELS:
+            a = m.addAction(f"{_api.t(label)}    {px}px")
+            a.setCheckable(True)
+            a.setChecked(px == cur)
+            a.triggered.connect(lambda _=False, p=px: _set_thumb(p))
+
+    _popup_menu(build)
+
+
+def _set_sort(key: str) -> None:
+    """改排序。图库页还在就当场重排；没建过就只写配置，建的时候自然读到。"""
+    if _gallery is not None:
+        _gallery.set_sort(key)
+    else:
+        cfg = CFG.load()
+        cfg["gallery_sort"] = key
+        CFG.save(cfg)
+
+
+def _set_thumb(px: int) -> None:
+    if _gallery is not None:
+        _gallery.set_thumb(px)
+    else:
+        cfg = CFG.load()
+        cfg["gallery_thumb"] = px
+        CFG.save(cfg)
+
+
+# ------------------------------------------------------------------ 遮罩
+def _close_overlay() -> None:
+    global _overlay
+    ov = _overlay
+    _overlay = None
+    if ov is None:
+        return
+    try:
+        ov.close_overlay()
+    except Exception:
+        try:
+            ov.hide()
+        except Exception:
+            pass
+
+
+def _on_done() -> None:
+    """遮罩收尾：last_saved 有值就是自动存档落盘了，复制的内容 AnnoEditor 已经放进剪贴板。"""
+    global _overlay
+    ov = _overlay
+    _overlay = None
+    saved = getattr(ov, "last_saved", None) if ov is not None else None
+    if _gallery is not None:
+        try:
+            _gallery.refresh()
+        except Exception as e:
+            log(f"[capture] 图库刷新失败: {e}")
+    _show_main()
+    if saved:
+        _api.status(f"{_api.t('Copied to clipboard')} · {saved}")
+    elif ov is not None:
+        _api.status(_api.t("Capture cancelled"))
+
+
+def _open_overlay() -> None:
+    global _overlay
+    # 托盘菜单/右键菜单还在屏幕上时立刻抓屏，菜单会被拍进去。先把事件跑完
+    app = QApplication.instance()
+    if app is not None:
+        app.processEvents()
+    _hide_main()
+    if app is not None:
+        app.processEvents()
+
+    try:
+        _overlay = Overlay()
+    except Exception as e:
+        _show_main()
+        log(f"[capture] 遮罩创建失败: {e}")
+        _api.status(f"{_api.t('Capture failed')}: {e}")
+        return
+    _overlay.finished.connect(_on_done)
+    _overlay.show()
+    _overlay.raise_()
+    _overlay.activateWindow()
+    _overlay.setFocus()
+
+
+def _capture(delay: int = 0) -> None:
+    """入口。delay > 0 = 延时截图（截下拉菜单、hover 提示这类一按键就消失的东西）。"""
+    # 连按两次热键 = 先收掉上一张
+    _close_overlay()
+    if delay <= 0:
+        _open_overlay()
+        return
+    _api.status(
+        _api.t("Delayed capture: {n}s — get the screen ready").format(n=delay)
+    )
+    QTimer.singleShot(delay * 1000, _open_overlay)
+
+
+# ------------------------------------------------------------------ 热键
+def _hotkey_pair(key: str, fallback: tuple[int, int]) -> tuple[int, int]:
+    v = CFG.load().get(key) or ""
+    return CFG.parse_hotkey(v) or fallback
+
+
+def _hotkey_text(key: str, fallback: tuple[int, int]) -> str:
+    mods, vk = _hotkey_pair(key, fallback)
+    return CFG.format_hotkey(mods, vk)
+
+
+def install_hotkeys() -> bool:
+    """按当前设置注册两颗热键。改设置后要重新调一次（先撤再注）。"""
+    global _filter
+    if _filter is None:
+        app = QApplication.instance()
+        if app is None:
+            return False
+        _filter = HotkeyFilter()
+        app.installNativeEventFilter(_filter)
+        _filter.bind(HK_MAIN, lambda: _capture(0))
+        _filter.bind(HK_DELAY, lambda: _capture(DELAY_SECONDS))
+
+    hk_unregister(HK_MAIN)
+    hk_unregister(HK_DELAY)
+
+    ok_main = ok_delay = False
+    mods, vk = _hotkey_pair("hotkey", (CFG.MOD_ALT, 0x51))
+    if hk_register(HK_MAIN, mods, vk):
+        ok_main = True
+    else:
+        log(f"[capture] 热键 {CFG.format_hotkey(mods, vk)} 注册失败（大概被别的程序占了）")
+
+    mods2, vk2 = _hotkey_pair("delay_hotkey", (CFG.MOD_ALT | CFG.MOD_SHIFT, 0x51))
+    if hk_register(HK_DELAY, mods2, vk2):
+        ok_delay = True
+    else:
+        log(f"[capture] 延时热键 {CFG.format_hotkey(mods2, vk2)} 注册失败")
+
+    if ok_main:
+        _api.status(
+            _api.t("Ready — press {key} to capture").format(
+                key=CFG.format_hotkey(mods, vk)
+            )
+        )
+        if not ok_delay:
+            log("[capture] 延时热键不可用，托盘里那一项仍可点")
+    else:
+        _api.status(
+            _api.t(
+                "{key} is taken by another program — use the tray menu instead"
+            ).format(key=CFG.format_hotkey(mods, vk))
+        )
+    return ok_main
+
+
+def uninstall_hotkeys() -> None:
+    hk_unregister(HK_MAIN)
+    hk_unregister(HK_DELAY)
+
+
+# ------------------------------------------------------------------ 注册
+def _make_page():
+    """页面工厂。壳只在新 key 出现时调一次，所以顺手存下引用给刷新用。"""
+    global _gallery
+    from .gallery_page import GalleryPage
+
+    _gallery = GalleryPage(_api)
+    return _gallery
+
+
+def register(api) -> None:
+    global _api
+    _api = api
+
+    hot_main = lambda: f"{api.t('Capture')}\t{_hotkey_text('hotkey', (CFG.MOD_ALT, 0x51))}"
+    hot_delay = lambda: (
+        f"{api.t('Delayed capture (3s)')}\t"
+        f"{_hotkey_text('delay_hotkey', (CFG.MOD_ALT | CFG.MOD_SHIFT, 0x51))}"
+    )
+
+    # 托盘：两颗热键对应的入口放最上面，截图工具最高频的就是这两下
+    api.tray_menu.add(hot_main, lambda: _capture(0), key="capture.now", order=10)
+    api.tray_menu.add(
+        hot_delay, lambda: _capture(DELAY_SECONDS), key="capture.delay", order=11
+    )
+    api.tray_menu.add(
+        lambda: api.t("Open save folder"),
+        _open_save_dir,
+        key="capture.folder",
+        order=12,
+    )
+
+    # 顶栏：截图 / 录屏 / 打开。三个都是真功能，点了就干活
+    from . import icons
+
+    api.bar.add(
+        lambda: f"{api.t('Capture')}  ({_hotkey_text('hotkey', (CFG.MOD_ALT, 0x51))})",
+        lambda: _capture(0),
+        key="capture.bar.shot",
+        section="left",
+        order=10,
+        icon=_bar_icon(icons.shot_icon),
+    )
+    api.bar.add(
+        lambda: api.t("Record screen"),
+        _record,
+        key="capture.bar.rec",
+        section="left",
+        order=11,
+        icon=_bar_icon(icons.record_icon),
+    )
+    api.bar.add(
+        lambda: api.t("Open an image"),
+        _open_image,
+        key="capture.bar.open",
+        section="left",
+        order=12,
+        icon=_bar_icon(icons.open_icon),
+    )
+
+    # 顶栏右侧：图库的排布开关。右侧是壳给「视图类」控件留的位置，
+    # 紧贴齿轮，不和左边三个「干活」按钮抢地方
+    api.bar.add(
+        lambda: api.t("Sort by"),
+        _sort_menu,
+        key="capture.bar.sort",
+        section="right",
+        order=10,
+        icon=_bar_icon(icons.sort_icon),
+    )
+    api.bar.add(
+        lambda: api.t("Thumbnail size"),
+        _thumb_menu,
+        key="capture.bar.thumb",
+        section="right",
+        order=11,
+        icon=_bar_icon(icons.grid_icon),
+    )
+
+    # 托盘也补上这两个 —— 关到托盘之后顶栏就没了，热键之外得有地方点
+    api.tray_menu.add(
+        lambda: api.t("Record screen"), _record, key="capture.rec", order=13
+    )
+    api.tray_menu.add(
+        lambda: api.t("Open an image"), _open_image, key="capture.open", order=14
+    )
+
+    # 齿轮菜单：设置入口
+    api.settings_menu.add(
+        lambda: api.t("Screenshot settings…"),
+        _open_prefs,
+        key="capture.prefs",
+        section="main",
+        order=10,
+    )
+
+    # 主界面：默认就是「最近截图」，order 压过 demo 插件那页
+    api.pages.add(
+        lambda: api.t("Screenshots"),
+        _make_page,
+        key="capture.gallery",
+        order=1,
+    )
+
+    install_hotkeys()
+    api.log(
+        f"截图已就绪：{CFG.format_hotkey(*_hotkey_pair('hotkey', (CFG.MOD_ALT, 0x51)))}"
+    )
+
+
+# ------------------------------------------------------------------ 杂项入口
+def _open_save_dir() -> None:
+    import os
+
+    d = CFG.save_dir()
+    try:
+        os.makedirs(d, exist_ok=True)
+    except Exception:
+        pass
+    try:
+        os.startfile(d)  # noqa: S606 (Windows 专用，就是要交给资源管理器)
+    except Exception as e:
+        _api.status(f"{_api.t('Cannot open folder')}: {e}")
+
+
+def _open_prefs() -> None:
+    from PySide6.QtWidgets import QDialog, QMessageBox
+
+    from .prefs import PrefsDialog
+
+    dlg = PrefsDialog(_win())
+    if dlg.exec() != QDialog.Accepted:
+        return
+    # 保存完必须立刻重装热键 —— 用户改的是「按下去能不能出遮罩」，
+    # 只写配置文件不重注册的话，得重启才生效，等于没改
+    if not install_hotkeys():
+        QMessageBox.warning(
+            _win(),
+            _api.t("Screenshot settings"),
+            _api.t(
+                "Saved, but the new hotkey is taken by another program.\n"
+                "It will not work until you pick a different one."
+            ),
+        )

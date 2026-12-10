@@ -5,7 +5,9 @@
   "title": "比比图",
   "version": "3.0.0-dev1",
   "icon": "app.ico",
-  "plugins": null,
+  "plugins": [
+    "capture"
+  ],
   "start_visible": true,
   "close_to_tray": true,
   "tray": true

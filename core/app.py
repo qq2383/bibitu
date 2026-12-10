@@ -12,7 +12,8 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QApplication
 
-from . import APP_NAME, APP_VERSION, i18n, settings
+from . import i18n, settings
+from .config import CFG
 from . import theme as th
 from .i18n import T
 from .paths import log
@@ -47,14 +48,24 @@ class Application:
         t.show_main_requested.connect(self.show_main)
         t.settings_requested.connect(self.settings)
         t.quit_requested.connect(self.quit)
+        w.exit_requested.connect(self.quit)   # close_to_tray=False 时关窗即退出
 
         self.instance.activated.connect(self.show_main)
 
     # ------------------------------------------------------------ 入口
     def start(self) -> None:
-        log(f"{APP_NAME} v{APP_VERSION} 启动 · theme={self.theme_id} lang={i18n.current()}")
+        log(f"{CFG.name} v{CFG.version} 启动 · slug={CFG.slug} theme={self.theme_id} lang={i18n.current()}")
+        if CFG.load_error:
+            log(CFG.load_error)
         self.load_plugins()
-        self.show_main()
+        if CFG.start_visible:
+            self.show_main()
+        else:
+            log("manifest 要求启动不进主窗口（热键/托盘驱动型 app）")
+        if CFG.tray:
+            self.tray.show()
+        else:
+            log("manifest 要求不显示托盘图标")
 
     def load_plugins(self) -> None:
         """扫 plugins/ 装上。窗口已经建好，所以装完要刷一遍界面。"""
@@ -97,7 +108,7 @@ class Application:
         real = i18n.set_lang(code)
         self.window.retranslate()
         self.tray.retranslate()
-        self.qapp.setApplicationDisplayName(APP_NAME)
+        self.qapp.setApplicationDisplayName(CFG.name)
         self._fire(self.language_hooks, real, "language")
         log(f"语言切到 {code}（实际 {real}）")
 
@@ -120,7 +131,7 @@ class Application:
         return n
 
     def quit(self) -> None:
-        log(f"{APP_NAME} 退出")
+        log(f"{CFG.name} 退出")
         self.window.quitting = True
         self.window._save_geometry()
         self.tray.close()

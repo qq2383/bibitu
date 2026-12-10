@@ -1,19 +1,29 @@
-# Bibitu 比比图 · 重构骨架
+# Bibitu · 一份壳，两个 app
 
-PySide6 模块化重写。当前阶段是**主窗口 + 系统托盘 + 主题/语言 + 插件机制**。
-截图、图库这些功能还没做，它们将来以插件的形式接进来。
+PySide6 模块化重写。`core/` 是共用壳，具体产品只是 **壳 + 一份插件清单**：
+
+| app | 定位 | 插件清单 |
+|---|---|---|
+| `apps/bibitu` | 截屏 / 看图 / 简单播放 | `null`（全装） |
+| `apps/player` | 视频 / 音乐 | `video` + `audio` |
+
+两个 app 的差别**只写在 manifest.json 里**，代码不分支。壳里一旦出现
+`if app_id == "player"` 这类判断，这套就白搭了 —— 加字段，别加分支。
+
+当前阶段：壳 + 插件机制完成；截屏、播放器插件还没写（`plugins/` 下只有示例）。
 
 ## 跑起来
 
 ```
-run.bat
+run.bat              rem = apps\bibitu
+run.bat player       rem = apps\player
 ```
 
-或手动：
+手动：
 
 ```
-py -3.12 main.py          # 带控制台，调试用
-pyw -3.12 main.py         # 无控制台
+py -3.12 apps\bibitu\main.py      # 带控制台，调试用
+py -3.12 apps\player\main.py
 ```
 
 需要 Python 3.12 + PySide6 6.x（本机 3.12.10 / 6.12.0）。
@@ -21,21 +31,24 @@ pyw -3.12 main.py         # 无控制台
 ## 结构
 
 ```
-main.py                 入口：AppUserModelID、QApplication、语言/主题初始化、单实例
-app/
-  __init__.py           名称与版本（i18n 初始化要先读这里）
-  paths.py              目录约定 + 日志
+apps/
+  bibitu/               入口 + manifest.json + 自己的图标
+  player/
+core/                   共用壳，不认识任何具体产品
+  config.py             app 身份与行为（读 manifest，见下）
+  boot.py               启动引导：manifest → 任务栏身份 → QApplication → 单实例
+  paths.py              目录约定 + 日志（可写目录按 app 分开：data/<slug>/）
   settings.py           settings.json（跟程序目录走，不写注册表）
   icons.py              托盘/窗口图标、齿轮图标
   theme.py              4 套 Palette + QSS 生成（改颜色只改这里）
   i18n.py               多语言：英文为源语言，lang/*.json 可插拔
   api.py                插件门面 ShellAPI + 顶栏按钮表 + 页面表
-  plugin_loader.py      扫 plugins/ 目录、import、调 register(api)
+  plugin_loader.py      扫 plugins/ 目录、import、调 register(api)、按清单裁剪
   menus.py              菜单注册表（托盘 / 齿轮菜单的底层）
   dwm.py                Windows 标题栏配色（跟主题深浅走）
   window.py             主窗口：顶栏 / 页面栈 / 底栏
   tray.py               系统托盘：主界面·设置·退出 + 注入区
-  single_instance.py    QLocalServer 单实例唤起
+  single_instance.py    QLocalServer 单实例唤起（锁名 = app_id）
   app.py                组装层（窗口与托盘互不认识，全靠这里接线）
 lang/
   en_US.json            源语言（只有 _name，词条就是代码里的英文原文）
@@ -50,6 +63,28 @@ assets/
   bibitu-256.png        原图标 png
   bibitu-logo-transparent.png  留给图库空态的大图
 ```
+
+## manifest（app 的全部差异）
+
+`apps/<name>/manifest.json`，读不到就用默认值（能跑，但身份是 bibitu）。
+
+| 字段 | 作用 | 缺省 |
+|---|---|---|
+| `app_id` | 单实例锁名 + 任务栏图标分组 | `Bibitu.Desktop.v3` |
+| `slug` | 可写目录名 `data/<slug>/` | `bibitu` |
+| `name` / `title` | 应用名（日志/托盘提示）/ 窗口标题 | `Bibitu` / `比比图` |
+| `version` | 底栏与日志显示的版本 | `3.0.0-dev1` |
+| `icon` | 相对 manifest 所在目录的图标 | 内置 `assets/bibitu.ico` |
+| `plugins` | 白名单；`null` = 装全部；`[]` = 一个不装 | `null` |
+| `start_visible` | 启动是否显示主窗（热键驱动的 app 可关） | `true` |
+| `close_to_tray` | 关窗 = 收托盘（`true`）/ 真退出（`false`） | `true` |
+| `tray` | 要不要显示托盘图标 | `true` |
+
+`app_id` 和 `slug` 必须两个 app 各不相同：前者决定单实例锁名（相同就会互踢），
+后者决定配置目录（相同就会互相覆盖主题和插件清单）。
+
+`plugins` 是硬白名单：目录里有但不在清单里的插件不会被 import，日志里记一句
+「不在 X 的清单里，跳过」。
 
 ## 插件
 
@@ -139,23 +174,37 @@ api.refresh()                      注册完想让界面立刻跟新时调
 
 ## 这一版已经做了
 
+- **一仓两 app**：`core` 共用壳 + 两个 manifest；身份/图标/插件清单/关窗行为全走清单
 - 主窗口 1180×760：顶栏 / 页面栈 / 底栏，深色主题
 - **主题 4 套**：深色 / 浅色 / 奶油 / 粉白，齿轮 → 主题，点了立刻换，标题栏跟着变深浅
 - **多语言**：英文（源）/ 简体中文，齿轮 → 语言，可选「跟随系统」；`lang/*.json` 放进去就多一门
-- **插件机制**：扫 `plugins/`、四个注册点、故障隔离、API 版本校验
-- 首次启动屏幕正中（优先鼠标所在那块屏），之后位置大小记在 `settings.json`
-- 关窗口 = 收进托盘，不退出；退出只在托盘菜单
+- **插件机制**：扫 `plugins/`、四个注册点、故障隔离、API 版本校验、白名单裁剪
+- 首次启动屏幕正中（优先鼠标所在那块屏），之后位置大小记在 `data/<slug>/settings.json`
+- 关窗口的行为按 manifest：`close_to_tray=true` 收进托盘（bibitu），`false` 直接退出（player）
 - 托盘左键打开主界面，右键「打开主界面 / 设置… / 退出」
-- 第二次启动唤起已有实例（不重复开托盘图标）
+- 第二次启动唤起已有实例；**两个 app 互不干扰**（锁名不同，可同时跑）
 - 全程序零系统通知
+
+## 技术上已经验证过的（2026-12-10）
+
+视频能不能播是这套架构的前提，先测了再动结构：
+
+- PySide6 6.12 的 QtMultimedia **默认走 FFmpeg 后端**（`QT_MEDIA_BACKEND` 不用设）
+- 本机 5 个 mp4（h264 + aac，360×656 ~ 1472×860）全部正常：duration、分辨率、首帧都对
+- 抽帧能力：FFmpeg 后端 3 秒收 78–90 帧，MediaFoundation 后端只有 3 帧 —— 要抽帧必须用 FFmpeg
+- 音频：wav 与 mp4 里的 aac 都能播
+- 体积代价：`avcodec-63` 等 5 个 DLL + `ffmpegmediaplugin.dll` 共约 20MB
+- **没验证**：mkv / HEVC / mov / 内嵌字幕 / 多音轨（本机没有这类素材）
 
 ## 还没接（下一步）
 
-- **截屏**（拉分支做）：遮罩、选区、热键、保存 —— 以插件形式接
+- **video 插件**（先做）：QMediaPlayer + QVideoWidget，覆盖 mp4 就够
+- **capture 插件**：全局热键（Win32 `RegisterHotKey`，Qt 的 QShortcut 出了窗口就失效）+ 全屏遮罩 + 选区
+- **audio 插件**：播放列表 + `mutagen` 读 ID3（Qt 的元数据支持太窄）
 - 图库扫描与缩略图墙（`MainWindow.grid` 已就位，是内置空页）
 - 设置窗口（齿轮菜单最后一项）
-- 打包（`Bibitu.spec` / 绿色版目录）—— 到打包这步再补。注意打包时
-  `plugins/` 不在 `_MEIPASS` 里，靠 `APP_DIR/plugins` 走外部目录
+- 打包：两个 spec（`bibitu.spec` / `player.spec`）。注意 `plugins/` 不在 `_MEIPASS`
+  里，靠 `APP_DIR/plugins` 走外部目录，插件才能独立于主程序更新
 
 ## 约定
 

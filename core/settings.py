@@ -13,7 +13,7 @@ import os
 import threading
 from typing import Any
 
-from .paths import SETTINGS_PATH, log
+from .paths import log, settings_path
 
 DEFAULTS: dict[str, Any] = {
     # 主窗口几何。-1 表示「从没记过位置」，启动时居中
@@ -44,7 +44,7 @@ def _read() -> dict[str, Any]:
 
     data: dict[str, Any] = dict(DEFAULTS)
     try:
-        with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
+        with open(settings_path(), "r", encoding="utf-8") as f:
             raw = json.load(f)
         if isinstance(raw, dict):
             for k, v in raw.items():
@@ -83,12 +83,12 @@ def update(**patch: Any) -> None:
 
 
 def _write(data: dict[str, Any]) -> None:
-    tmp = SETTINGS_PATH + ".tmp"
+    tmp = settings_path() + ".tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
             f.write("\n")
-        os.replace(tmp, SETTINGS_PATH)
+        os.replace(tmp, settings_path())
     except OSError as e:
         log(f"settings.json 写入失败: {e}")
         try:

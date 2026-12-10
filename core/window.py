@@ -34,7 +34,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import APP_VERSION, i18n, settings
+from . import i18n, settings
+from .config import CFG
 from . import theme as th
 from .api import BAR, PAGES
 from .dwm import apply_dark_titlebar
@@ -59,12 +60,13 @@ class MainWindow(QWidget):
     theme_selected = Signal(str)
     language_selected = Signal(str)
     settings_requested = Signal()
+    exit_requested = Signal()      # close_to_tray=False 的 app：关窗即退出
 
     def __init__(self, palette: th.Palette) -> None:
         super().__init__()
         self.palette = palette
         self.setObjectName("main")
-        self.setWindowTitle("Bibitu")
+        self.setWindowTitle(CFG.title or CFG.name)
         self.setWindowIcon(app_icon())
         self.setMinimumSize(880, 560)
         self.setStyleSheet(th.qss(palette))
@@ -379,7 +381,7 @@ class MainWindow(QWidget):
         self.lb_status.setObjectName("status")
         h.addWidget(self.lb_status, 1)
 
-        ver = QLabel(f"v{APP_VERSION}", foot)
+        ver = QLabel(f"v{CFG.version}", foot)
         ver.setObjectName("version")
         h.addWidget(ver)
         return foot
@@ -457,12 +459,21 @@ class MainWindow(QWidget):
                 QTimer.singleShot(0, self._center_on_screen)
 
     def closeEvent(self, e):
-        """关窗口 = 收进托盘。真退出走托盘菜单（QApplication.quit）。"""
+        """关窗行为按 manifest 分两种：
+
+        截图/图库那类常驻型（close_to_tray=True）收进托盘，进程留着；
+        播放器那类窗口型（False）直接退出 —— 一个播放器藏在托盘里没有意义。
+        """
         self._save_geometry()
-        e.ignore()
-        self.hide()
-        if not self.quitting:
-            log("主窗口收进托盘")
+        if CFG.close_to_tray:
+            e.ignore()
+            self.hide()
+            if not self.quitting:
+                log("主窗口收进托盘")
+            return
+        self.quitting = True
+        e.accept()
+        self.exit_requested.emit()
 
     def show_main(self) -> None:
         if self.isMinimized():

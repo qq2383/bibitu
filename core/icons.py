@@ -12,6 +12,7 @@ from PySide6.QtCore import QByteArray, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
+from .config import CFG
 from .paths import ASSETS_DIR, log
 
 # Material 的 gear。用 SVG 而不是字体符号：不同字体下「⚙」粗细差很多，
@@ -33,9 +34,17 @@ _GEAR_PATH = (
 
 
 def app_icon() -> QIcon:
-    """窗口 / 托盘图标。优先 ico，其次 256 png，最后现画。"""
+    """窗口 / 托盘图标。
+
+    先看 manifest 指定的（apps/<name>/app.ico），再退到内置那套。两个 app
+    各自换图标就只改自己目录里的文件，不用碰代码。
+    """
+    cands = []
+    if CFG.icon:
+        cands.append(os.path.join(CFG.root, CFG.icon))
     for name in ("bibitu.ico", "bibitu-256.png"):
-        p = os.path.join(ASSETS_DIR, name)
+        cands.append(os.path.join(ASSETS_DIR, name))
+    for p in cands:
         if os.path.exists(p):
             ic = QIcon(p)
             if not ic.isNull():

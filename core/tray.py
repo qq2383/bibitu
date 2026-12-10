@@ -16,7 +16,7 @@ from __future__ import annotations
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
-from . import APP_NAME, APP_VERSION
+from .config import CFG
 from .i18n import T
 from .icons import app_icon
 from .menus import TRAY_MENU
@@ -30,7 +30,7 @@ class Tray(QSystemTrayIcon):
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(app_icon(), parent)
-        self.setToolTip(f"{APP_NAME} · v{APP_VERSION}")
+        self.setToolTip(f"{CFG.name} · v{CFG.version}")
 
         self._register_defaults()
 
@@ -39,7 +39,7 @@ class Tray(QSystemTrayIcon):
         self.rebuild()
         self.setContextMenu(self.menu)
         self.activated.connect(self._on_activated)
-        self.show()
+        # 是否显示由 app 按 manifest 决定，这里不自己 show
 
         # Qt 找不到托盘区也不报错，只是图标不显示 —— 这种情况必须写日志，
         # 否则用户会以为程序没起来
@@ -49,7 +49,7 @@ class Tray(QSystemTrayIcon):
     def _register_defaults(self) -> None:
         """宿主固定项。key 带 app. 前缀，业务模块别覆盖它们。"""
         TRAY_MENU.add(
-            lambda: T("Open Bibitu"), self.show_main_requested.emit,
+            lambda: T("Open main window"), self.show_main_requested.emit,
             key="app.open", section="main", order=10,
         )
         TRAY_MENU.add(

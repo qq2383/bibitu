@@ -11,8 +11,8 @@
 注册的是「描述」不是 QAction：两个菜单每次显示前都按描述重建，所以文案能跟
 语言走、勾选态能随时变、条目能临时隐藏，业务方不用管 QAction 的生命周期。
 
-    from app.menus import SETTINGS_MENU, TRAY_MENU
-    from app.i18n import T
+    from core.menus import SETTINGS_MENU, TRAY_MENU
+    from core.i18n import T
 
     TRAY_MENU.add(lambda: T("Capture"), do_capture, key="shot.capture", order=10)
 

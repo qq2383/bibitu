@@ -22,9 +22,10 @@ import sys
 import traceback
 
 from . import i18n, settings
+from .config import CFG
 from .api import API_VERSION, BAR, PAGES, ShellAPI
 from .menus import SETTINGS_MENU, TRAY_MENU
-from .paths import PLUGINS_DIR, log
+from .paths import log, plugins_dir
 
 
 def _mod_name(plugin: str) -> str:
@@ -78,7 +79,7 @@ def _load_one(name: str, base: str, entry: str, shell) -> None:
 def load_all(shell) -> tuple[list[str], list[str]]:
     """扫 plugins/ 全部装上。返回 (装上, 失败)。"""
     try:
-        names = sorted(os.listdir(PLUGINS_DIR))
+        names = sorted(os.listdir(plugins_dir()))
     except OSError:
         return [], []
 
@@ -87,9 +88,12 @@ def load_all(shell) -> tuple[list[str], list[str]]:
     failed: list[str] = []
 
     for name in names:
-        base = os.path.join(PLUGINS_DIR, name)
+        base = os.path.join(plugins_dir(), name)
         entry = os.path.join(base, "plugin.py")
         if not os.path.isdir(base) or not os.path.isfile(entry):
+            continue
+        if not CFG.plugin_allowed(name):
+            log(f"插件 {name} 不在 {CFG.slug} 的清单里，跳过")
             continue
         if name in disabled:
             log(f"插件 {name} 在 settings 的禁用列表里，跳过")

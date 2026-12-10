@@ -10,11 +10,15 @@ from __future__ import annotations
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
-from . import APP_ID
+from .config import CFG
 from .paths import log
 
-_KEY = f"{APP_ID}.Instance"
 _TIMEOUT_MS = 300
+
+
+def _key() -> str:
+    """两个 app 必须用不同名字，否则播放器会被当成第二个 bibitu 直接退出。"""
+    return f"{CFG.app_id}.Instance"
 
 
 class SingleInstance(QObject):
@@ -28,7 +32,7 @@ class SingleInstance(QObject):
     def try_start(self) -> bool:
         """True = 拿到了主身份，继续启动；False = 已有实例，已通知它显示。"""
         probe = QLocalSocket()
-        probe.connectToServer(_KEY)
+        probe.connectToServer(_key())
         if probe.waitForConnected(_TIMEOUT_MS):
             probe.write(b"show\n")
             probe.flush()
@@ -38,9 +42,9 @@ class SingleInstance(QObject):
             return False
 
         # 上次异常退出可能留下名字，先清掉，否则 listen 会失败
-        QLocalServer.removeServer(_KEY)
+        QLocalServer.removeServer(_key())
         self._server = QLocalServer(self)
-        if not self._server.listen(_KEY):
+        if not self._server.listen(_key()):
             log(f"单实例服务监听失败: {self._server.errorString()} —— 允许多开")
             self._server = None
             return True
@@ -71,4 +75,4 @@ class SingleInstance(QObject):
         if self._server is not None:
             self._server.close()
             self._server = None
-        QLocalServer.removeServer(_KEY)
+        QLocalServer.removeServer(_key())

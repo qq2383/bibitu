@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import os
 
-from .paths import APP_DIR, log
+from .paths import LANG_DIRS, log
 
 SOURCE = "en_US"          # 源语言：T() 原样返回，lang/ 删光也能跑
 AUTO = "auto"             # settings 里存这个值 = 跟着系统走
@@ -35,9 +35,17 @@ _packs: dict[str, dict] | None = None
 _extra: list[str] = []          # 插件带的语言包目录，壳的词条优先
 
 
-def lang_dir() -> str:
-    """语言包目录：<程序目录>/lang。绿色版 — 整个文件夹拷走，语言跟着走。"""
-    return os.path.join(APP_DIR, "lang")
+def shell_dirs() -> list[str]:
+    """壳的语言包目录，**低优先级在前**：包内自带的先扫，程序目录里的覆盖它。
+    这样用户改翻译只要往 exe 旁的 lang/ 丢同名 json，不用重打包。"""
+    seen: set[str] = set()
+    out: list[str] = []
+    for d in reversed(LANG_DIRS):          # (APP_DIR, BUNDLE_DIR) -> 包内先
+        if d in seen or not os.path.isdir(d):
+            continue
+        seen.add(d)
+        out.append(d)
+    return out
 
 
 def add_pack_dir(path: str) -> None:
@@ -74,7 +82,7 @@ def scan() -> dict[str, str]:
     _cache = {}
     _merged.clear()
 
-    for d, is_extra in [(lang_dir(), False)] + [(p, True) for p in _extra]:
+    for d, is_extra in [(p, False) for p in shell_dirs()] + [(p, True) for p in _extra]:
         try:
             names = sorted(os.listdir(d))
         except OSError:

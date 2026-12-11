@@ -43,12 +43,18 @@ def open_video(paths, index: int = 0, on_frame=None) -> int:
     调用方（图库）传的是它自己那排视频的下标，两边过滤规则一致，但不能假设。
     """
     from .player import PlayerWindow, collect_videos
+    from core.mediafile import is_url
 
     want = ""
     try:
-        want = os.path.abspath(paths[index])
+        want = str(paths[index])
     except Exception:
         want = ""
+    if want and not is_url(want):
+        try:
+            want = os.path.abspath(want)
+        except Exception:
+            want = ""
     good = collect_videos(paths)
     if not good:
         return 0

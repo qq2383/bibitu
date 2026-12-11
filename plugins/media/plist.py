@@ -11,13 +11,16 @@
     改个音量也要把整张列表重写一遍。
 
 读的时候丢掉已经不在的文件（换盘、改名、移走），别留一堆点开就报错的条目；
-idx 跟着往前挪，尽量还停在同一集。
+idx 跟着往前挪，尽量还停在同一集。URL 条目原样保留 —— 它没有「存不存在」
+可查，删掉会让「上次看的那个链接」凭空消失。
 """
 
 from __future__ import annotations
 
 import json
 import os
+
+from core.mediafile import is_url
 
 MAX_ITEMS = 500          # 再多也不像一个「本次要看的列表」了，是媒体库的事
 MODES = ("order", "all", "one")   # 顺序播放 / 列表循环 / 单集循环
@@ -46,9 +49,10 @@ def load() -> dict:
     for p in raw.get("items") or []:
         if not isinstance(p, str) or not p:
             continue
-        # 目录铺开是旧版本可能留下的形态，统一按文件判定
+        # 目录铺开是旧版本可能留下的形态，统一按文件判定；
+        # URL 没有「存不存在」可查，原样留着
         try:
-            if not os.path.isfile(p):
+            if not is_url(p) and not os.path.isfile(p):
                 continue
         except OSError:
             continue

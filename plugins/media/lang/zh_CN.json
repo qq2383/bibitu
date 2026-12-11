@@ -2,7 +2,6 @@
   " (frame rate unknown, assuming 30fps)": "（帧率未知，按 30fps 估）",
   "Back one frame": "后退一帧",
   "Cannot play this video": "这段视频播不了",
-  "Drop a video here, or press Ctrl+O to open one": "把视频拖进来，或按 Ctrl+O 打开一个",
   "Exit full screen (Esc)": "退出全屏（Esc）",
   "Forward one frame": "前进一帧",
   "Frame grab failed: {err}": "取帧失败：{err}",
@@ -43,5 +42,10 @@
   "Play mode: repeat this one": "播放模式：单集循环",
   "Play mode: {mode}": "播放模式：{mode}",
   "Resume where you left off · Space to play": "上次停在这里 · 按空格播放",
-  "Remove all {n} items from the list? Files are not deleted.": "把 {n} 项全部移出列表？（只移出列表，不删文件）"
+  "Remove all {n} items from the list? Files are not deleted.": "把 {n} 项全部移出列表？（只移出列表，不删文件）",
+  "Drop a video here · Ctrl+O opens a file · Ctrl+U opens a link": "把视频拖进来 · Ctrl+O 打开文件 · Ctrl+U 打开链接",
+  "Open URL": "打开链接",
+  "Open URL…": "打开链接…",
+  "Video or m3u8 address:": "视频或 m3u8 地址：",
+  "That is neither a link nor a playable video file": "这既不是链接，也不是能播的视频文件"
 }

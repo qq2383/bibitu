@@ -18,12 +18,25 @@ IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".webp", ".gif", ".ico", ".tif", 
 # 播放器吃的是 FFmpeg 后端（H.264 / HEVC / AV1 / VP9 都行），
 # 容器比编码名更能说明「能不能试一下」，所以按后缀列 —— 编不了的它会报错，
 # 不会假装播。
+# .m3u8/.m3u 是 HLS 播放清单：Qt 的 FFmpeg 后端实测能直接播（本地切片目录
+# 和 http 都验过），所以它们算「可播」，只是时长/拖动要看源是不是 VOD。
+HLS_EXTS = (".m3u8", ".m3u")
 VIDEO_EXTS = (".mp4", ".mkv", ".mov", ".webm", ".avi", ".flv",
-              ".m4v", ".ts", ".m2ts", ".wmv", ".mpg", ".mpeg")
+              ".m4v", ".ts", ".m2ts", ".wmv", ".mpg", ".mpeg") + HLS_EXTS
+
+# 能直接交给 QMediaPlayer 的网络协议（它有 FFmpeg 后端，这几种都能拉）
+URL_SCHEMES = ("http://", "https://", "rtsp://")
 
 
 def ext(path: str) -> str:
-    return os.path.splitext(path or "")[1].lower()
+    """后缀（小写）。URL 先切掉 ?query 和 #fragment，
+    否则 `https://x/a.m3u8?token=1` 会被当成 `.m3u8?token=1` 判不出来。"""
+    p = str(path or "").split("?", 1)[0].split("#", 1)[0]
+    return os.path.splitext(p)[1].lower()
+
+
+def is_url(path: str) -> bool:
+    return str(path or "").lower().startswith(URL_SCHEMES)
 
 
 def is_video(path: str) -> bool:
@@ -32,6 +45,15 @@ def is_video(path: str) -> bool:
 
 def is_image(path: str) -> bool:
     return ext(path) in IMAGE_EXTS
+
+
+def display_name(path: str) -> str:
+    """标题栏用的名字。URL 取路径最后一段（取不到就用整个 URL）。"""
+    s = str(path or "")
+    if is_url(s):
+        part = s.split("?", 1)[0].split("#", 1)[0].rstrip("/").rsplit("/", 1)[-1]
+        return part or s
+    return os.path.basename(s)
 
 
 def fmt_time(ms: int) -> str:

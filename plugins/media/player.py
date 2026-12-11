@@ -35,7 +35,9 @@
 拖文件进来追加；双击即播，播完按播放模式接下一集。列表本身存在
 plist.json，关掉重开还在，停在同一集。
 
-只播本地文件（m3u8 / 网络流在 hls.py 那一层做，这里只认本地路径）。
+只播本地文件**和 http(s)/rtsp 链接**：m3u8（HLS）交给 Qt 自带的 FFmpeg
+后端直接拉，本地的切片目录和 http VOD 都验过。需要 Referer/UA 的防盗链源
+得靠 hls.py 的本地中转，那还没做 —— Qt 给不了请求头，直连必然 403。
 """
 
 from __future__ import annotations
@@ -47,13 +49,13 @@ from PySide6.QtGui import QColor, QGuiApplication, QPalette
 from PySide6.QtMultimedia import QAudioOutput, QMediaMetaData, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
-    QFileDialog, QHBoxLayout, QLabel, QMenu, QMessageBox, QPushButton, QSlider,
-    QVBoxLayout, QWidget,
+    QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMenu, QMessageBox,
+    QPushButton, QSlider, QVBoxLayout, QWidget,
 )
 
 from core.config import CFG
 from core.i18n import T
-from core.mediafile import fmt_time, is_video
+from core.mediafile import display_name, fmt_time, is_url, is_video
 
 from . import icons
 from . import playpos
@@ -84,18 +86,29 @@ MODE_TIP = {
 RATES = (0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0)
 
 VIDEO_FILTER = ("Videos (*.mp4 *.mkv *.mov *.webm *.avi *.flv *.m4v *.ts "
-                "*.m2ts *.wmv *.mpg *.mpeg);;All files (*.*)")
+                "*.m2ts *.wmv *.mpg *.mpeg *.m3u8 *.m3u);;All files (*.*)")
+
+
+def _playable(p) -> bool:
+    """能进列表的东西：本地存在的文件，或者一个 http(s)/rtsp 链接。"""
+    try:
+        return is_url(p) or os.path.isfile(p)
+    except OSError:
+        return False
 
 
 def collect_videos(paths) -> list[str]:
     """把文件/文件夹混着的一堆路径摊平成可播文件清单（递归取文件夹）。
 
+    URL 原样收下（没有「存不存在」可查，拉不动由播放器报错）。
     排序交给调用方：单窗播放按给进来的顺序翻，播放列表那边要自然排序。
     """
     out: list[str] = []
     for p in paths:
         try:
-            if os.path.isdir(p):
+            if is_url(p):
+                out.append(str(p))
+            elif os.path.isdir(p):
                 for root, _dirs, files in os.walk(p):
                     for f in files:
                         q = os.path.join(root, f)
@@ -129,10 +142,15 @@ class PlayerWindow(QWidget):
         # 排完顺序变了就得按路径重新找回同一个文件
         _want = ""
         try:
-            _want = os.path.abspath((paths or [])[index])
+            _want = str((paths or [])[index])
         except Exception:
             _want = ""
-        self.paths = [p for p in (paths or []) if os.path.isfile(p)]
+        if not is_url(_want):
+            try:
+                _want = os.path.abspath(_want)
+            except Exception:
+                _want = ""
+        self.paths = [p for p in (paths or []) if _playable(p)]
         if self.list_panel:
             self.paths = sort_paths(self.paths)
             self.idx = self.paths.index(_want) if _want in self.paths else 0
@@ -277,6 +295,7 @@ class PlayerWindow(QWidget):
             self.panel.setVisible(self._panel_open)
             self.panel.activated.connect(self._play_index)
             self.panel.add_requested.connect(self.open_files)
+            self.panel.url_requested.connect(self.open_url)
             self.panel.remove_requested.connect(self._remove_indexes)
             self.panel.clear_requested.connect(self._clear_list)
             root.addWidget(self.panel)
@@ -482,10 +501,15 @@ class PlayerWindow(QWidget):
         `第10集` 不该跑到 `第2集` 前面."""
         want = ""
         try:
-            want = os.path.abspath(paths[index])
+            want = str(paths[index])
         except Exception:
             want = ""
-        good = [p for p in paths if os.path.isfile(p)]
+        if not is_url(want):
+            try:
+                want = os.path.abspath(want)
+            except Exception:
+                want = ""
+        good = [p for p in paths if _playable(p)]
         if self.list_panel:
             good = sort_paths(good)
             i = good.index(want) if want in good else 0
@@ -524,8 +548,10 @@ class PlayerWindow(QWidget):
         self._resume_left = 0
         self.slider.setValue(0)
         self.lb_time.setText("0:00 / 0:00")
-        self.setWindowTitle(f"{os.path.basename(p)} — {T(CFG.title)}")
-        self.player.setSource(QUrl.fromLocalFile(os.path.abspath(p)))
+        self.setWindowTitle(f"{display_name(p)} — {T(CFG.title)}")
+        # 本地文件转 file:// URL；http(s) / rtsp 原样交给 FFmpeg 后端去拉
+        src = QUrl(p) if is_url(p) else QUrl.fromLocalFile(os.path.abspath(p))
+        self.player.setSource(src)
         # 换 source 会把 playbackRate 打回 1.0，每片都得重设
         self.player.setPlaybackRate(self._rate)
         self.btn_prev.setEnabled(self.idx > 0)
@@ -732,7 +758,7 @@ class PlayerWindow(QWidget):
             return
         title = ""
         if self.paths:
-            title = os.path.splitext(os.path.basename(self.paths[self.idx]))[0]
+            title = os.path.splitext(display_name(self.paths[self.idx]))[0]
         try:
             path = self.on_frame(img, title)
         except Exception as e:
@@ -755,6 +781,34 @@ class PlayerWindow(QWidget):
             self.set_paths(self.paths + good, len(self.paths))
         else:
             self.set_paths(good, 0)
+
+    def open_url(self) -> None:
+        """粘一个 m3u8 / 直链地址来播。
+
+        Qt 只能把 URL 原样交给 FFmpeg 后端，给不了 Referer/UA —— 需要防盗链
+        的站会直接 403，那种要走 hls.py 的本地中转（还没做）。
+        """
+        clip = (QGuiApplication.clipboard().text() or "").strip()
+        text, ok = QInputDialog.getText(
+            self, T("Open URL"), T("Video or m3u8 address:"),
+            text=clip if is_url(clip) else "",
+        )
+        if not ok:
+            return
+        url = (text or "").strip()
+        if not url:
+            return
+        if not is_url(url):
+            # 粘进来的可能是本地路径或 file:// 链接，走统一入口再筛一遍
+            good = collect_videos([url])
+            if not good:
+                self._say(T("That is neither a link nor a playable video file"))
+                return
+            url = good[0]
+        if self.paths:
+            self.set_paths(self.paths + [url], len(self.paths))
+        else:
+            self.set_paths([url], 0)
 
     def toggle_mute(self) -> None:
         muted = not self.audio.isMuted()
@@ -917,7 +971,7 @@ class PlayerWindow(QWidget):
 
     def _show_empty(self) -> None:
         self._empty.setText(
-            T("Drop a video here, or press Ctrl+O to open one")
+            T("Drop a video here · Ctrl+O opens a file · Ctrl+U opens a link")
         )
         self._empty.adjustSize()
         self._place_toast()
@@ -1126,6 +1180,8 @@ class PlayerWindow(QWidget):
             self.take_frame()
         elif k == Qt.Key_O and (e.modifiers() & Qt.ControlModifier):
             self.open_files()
+        elif k == Qt.Key_U and (e.modifiers() & Qt.ControlModifier):
+            self.open_url()
         elif k == Qt.Key_PageUp:
             self._step(-1)
         elif k == Qt.Key_PageDown:

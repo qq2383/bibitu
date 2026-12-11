@@ -19,6 +19,8 @@ import json
 import os
 import time
 
+from core.mediafile import is_url
+
 MAX_ITEMS = 400          # 再多就只有坏处：查找变慢、文件变大，没人翻这么久以前的片子
 KEEP_DAYS = 120          # 两个月没碰过的记录自动清掉
 SAVE_EVERY_MS = 15000    # 播放中落盘的节流间隔（由 player.py 的定时器控制）
@@ -42,7 +44,10 @@ def _file() -> str:
 
 
 def _key(path: str) -> str:
+    """本地文件按绝对路径归一；URL 原样当键（abspath 会把 URL 拆成一团乱码）。"""
     try:
+        if is_url(path):
+            return str(path).strip()
         return os.path.normcase(os.path.abspath(path))
     except Exception:
         return path

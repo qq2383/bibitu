@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.i18n import T
-from core.mediafile import fmt_time
+from core.mediafile import display_name, fmt_time, is_url
 
 PANEL_W = 240            # 列表宽度。再宽就挤播放区了，再窄片名全是省略号
 PROBE_MAX = 200          # 列表超过这个数就不探测时长了（几百次 setSource 太久）
@@ -121,6 +121,7 @@ class PlaylistPanel(QWidget):
 
     activated = Signal(int)          # 用户点了第 i 项 / 按了回车
     add_requested = Signal()
+    url_requested = Signal()         # 打开链接（m3u8 / 直链）
     remove_requested = Signal(list)  # 要删掉的行号（升序）
     clear_requested = Signal()
 
@@ -252,7 +253,10 @@ class PlaylistPanel(QWidget):
 
     # ------------------------------------------------------------ 文案
     def _label(self, i: int, path: str, playing: bool = False) -> str:
-        stem = os.path.splitext(os.path.basename(path))[0]
+        # 本地文件去掉后缀（片名里带 .mp4 太吵）；URL 保留 —— 一串
+        # `.../index.m3u8` 剥完只剩「index」，好几十条全长一样，没法认
+        name = display_name(path)
+        stem = name if is_url(path) else os.path.splitext(name)[0]
         head = f"{i + 1:02d}  " if i < 100 else f"{i + 1}  "
         mark = "▶ " if playing else ""
         # 时长放尾巴上，右对齐做不到（单列纯文本），拿来当「这片多长」的参考够了
@@ -292,6 +296,7 @@ class PlaylistPanel(QWidget):
             m.addAction(T("Remove from list"), self.remove_selected)
             m.addSeparator()
         m.addAction(T("Add video files"), lambda *_: self.add_requested.emit())
+        m.addAction(T("Open URL…"), lambda *_: self.url_requested.emit())
         m.addAction(T("Clear list"), lambda *_: self.clear_requested.emit())
         m.exec(self.list.mapToGlobal(pos))
 

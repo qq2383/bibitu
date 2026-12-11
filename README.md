@@ -12,7 +12,7 @@ PySide6 模块化重写。`core/` 是共用壳，具体产品只是 **壳 + 一�
 
 当前阶段：壳 + 插件机制完成；`capture`（截图/录屏/图库/标注）与 `media`
 （播放器内核，两个 app 共用）都已入库。播放器 app 有左侧列表、连播、列表
-持久化；m3u8 还在做（见文末待办）。
+持久化，m3u8 能直连播；防盗链中转（`hls.py`）还在做（见文末待办）。
 
 ## 跑起来
 
@@ -278,9 +278,14 @@ api.refresh()                      注册完想让界面立刻跟新时调
   - **连播**：底栏那颗模式文字按钮在「顺序 / 循环 / 单集」之间轮换 ——
     顺序 = 播完接下一集、到末尾停；循环 = 末尾回第一集；单集 = 原地重播。
     连播只在带列表的窗口里生效，图库点进来的窗口播完就是播完
-  - **列表持久化**（`plist.py`）：关窗落 `data/<slug>/media/plist.json`，
+  -   **列表持久化**（`plist.py`）：关窗落 `data/<slug>/media/plist.json`，
     重开列表还在、停在同一集、模式也一起恢复；恢复时不自动出声，
     浮一句「上次停在这里 · 按空格播放」。已经不在的文件读的时候自动剔掉
+  - **链接 / m3u8**：`Ctrl+U`（或列表右键「打开链接」）粘地址就能播，剪贴板里
+    已经是 http(s) 链接时自动预填。`.m3u8` / `.m3u` 也算可播文件，拖进来、
+    图库双击都能用。**直播流**（没有 ENDLIST、`duration=0`）没有进度条、
+    不能拖也不能逐帧，进度库直接拒记 —— 这些都走现有的直播分支，
+    没有额外开关
 - **左栏自定义文件夹**：`+ 添加文件夹` 加进来的目录写进 `capture.json` 的
   `gallery_dirs`，下次打开还在；右键那一行能「从左栏移除」（当前正停在里面就退回存档目录）。
   固定项（存档/桌面/下载/图片文件夹）没有删除菜单
@@ -296,7 +301,12 @@ api.refresh()                      注册完想让界面立刻跟新时调
 - 抽帧能力：FFmpeg 后端 3 秒收 78–90 帧，MediaFoundation 后端只有 3 帧 —— 要抽帧必须用 FFmpeg
 - 音频：wav 与 mp4 里的 aac 都能播
 - 体积代价：`avcodec-63` 等 5 个 DLL + `ffmpegmediaplugin.dll` 共约 20MB
-- **没验证**：mkv / HEVC / mov / 内嵌字幕 / 多音轨（本机没有这类素材）
+- **HLS（2026-12-11 补测）**：本地 `index.m3u8`+`.ts` 切片、`http://` VOD、
+  多码率 `master.m3u8` 全部能播，duration 正确、`seekable=True` 且 seek 生效；
+  无 ENDLIST 的直播流 `duration=0 / seekable=False`。**不用加任何依赖、
+  不用 ffmpeg 子进程**
+- **没验证**：mkv / HEVC / mov / 内嵌字幕 / 多音轨（本机没有这类素材），
+  以及需要 Referer/UA 的防盗链源（Qt 给不了请求头）
 
 ## 截图插件（plugins/capture）
 
@@ -341,14 +351,14 @@ QShortcut 出了本窗口就失效。注册失败（被输入法/别的软件占
 
 ## 还没接（下一步）
 
-- **m3u8 / 网络流**：Qt 的 FFmpeg 后端实测能播 HLS（本地 file://、http VOD、
-  多码率 master 都验过，duration 和 seek 正常；无 ENDLIST 的直播流
-  `duration=0 / seekable=false`，复用现有直播分支即可）。缺的是**防盗链**：
-  QMediaPlayer 没法给请求加 Referer/UA，要另起 127.0.0.1 中转。
+- **m3u8 防盗链（S4）**：直连已经能用（本地 file://、http VOD、多码率 master
+  都验过；无 ENDLIST 的直播流 `duration=0 / seekable=false` 走直播分支）。
+  缺的是**防盗链**：QMediaPlayer 没法给请求加 Referer/UA，直连要 403 的站播不了。
+  解法是 127.0.0.1 上起一个本地中转，播放器只跟中转说话。
   `bibitu_old/stream.py`（1149 行，纯标准库）已经把这块写通了 ——
   带分片缓存、预读、AES key 改写、Range 透传，S4 直接搬进来改名 `hls.py`，
   不要重写
-- 播放器 app 的列表还缺：拖拽排序、按文件夹分组、把列表存成 m3u 文件
+- 列表还缺：拖拽排序、按文件夹分组、把列表存成 m3u 文件、拖 URL 进窗口
 - 图库里视频抽首帧（老 gallery.py 用 FFmpeg，一屏几十个视频会让打开慢好几秒，先不做）
 - 截图插件的图库还没有相册分组、拖拽排序、批量重命名
 - **audio 插件**：播放列表 + `mutagen` 读 ID3（Qt 的元数据支持太窄）

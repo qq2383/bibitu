@@ -165,7 +165,7 @@ class PrefsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(T("Screenshot settings"))
         self.setMinimumWidth(460)
-        self.resize(520, 420)
+        self.resize(520, 470)
         self.cfg = dict(S.load())
         self.verdict = ""          # 宿主填：注册失败时的原因，非空就不关窗
 
@@ -188,6 +188,15 @@ class PrefsDialog(QDialog):
         )
         row2.addWidget(self.btn_delay, 1)
         v.addLayout(row2)
+
+        row3 = QHBoxLayout()
+        row3.setSpacing(10)
+        row3.addWidget(_label(T("Record hotkey")))
+        self.btn_rec = HotkeyCapture(
+            self.cfg.get("record_hotkey", S.DEFAULT_RECORD_HOTKEY)
+        )
+        row3.addWidget(self.btn_rec, 1)
+        v.addLayout(row3)
 
         v.addWidget(_rule())
 
@@ -250,24 +259,33 @@ class PrefsDialog(QDialog):
     def _save(self) -> None:
         hot = self.btn_hot.value
         delay = self.btn_delay.value
-        # 就地校验：两处都得能解析，且不能撞同一颗键
+        rec = self.btn_rec.value
+        # 就地校验：每处都得能解析，且三颗不能撞同一颗键
         if not S.parse_hotkey(hot):
             self.lb_sample.setText(T("Capture hotkey is not valid"))
             return
         if not S.parse_hotkey(delay):
             self.lb_sample.setText(T("Delayed hotkey is not valid"))
             return
-        if hot == delay:
-            self.lb_sample.setText(T("The two hotkeys must be different"))
+        if not S.parse_hotkey(rec):
+            self.lb_sample.setText(T("Record hotkey is not valid"))
+            return
+        if len({hot, delay, rec}) < 3:
+            self.lb_sample.setText(T("The hotkeys must all be different"))
             return
 
         patch = {
             "hotkey": hot,
             "delay_hotkey": delay,
+            "record_hotkey": rec,
             "auto_save": bool(self.chk_auto.isChecked()),
             "save_dir": self.ed_dir.text().strip(),
             "filename_template": self.ed_tpl.text().strip() or naming.DEFAULT_TEMPLATE,
         }
-        S.save({**self.cfg, **patch})
+        # 写盘失败（目录只读 / 盘没了）就别关窗：关了用户会以为存上了，
+        # 下次打开还是旧值，看起来就是「设置无效」
+        if not S.save({**self.cfg, **patch}):
+            self.lb_sample.setText(T("Cannot save settings — check the config folder"))
+            return
         self.cfg = S.load()
         self.accept()

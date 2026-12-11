@@ -67,7 +67,7 @@ class VideoWindow(QWidget):
         self.setObjectName("main")
         # 600 是控制条的下限：再窄下去进度条会被挤到十几像素，拖不动
         self.setMinimumSize(600, 360)
-        self.setWindowTitle(CFG.title)
+        self.setWindowTitle(T(CFG.title))
         # 默认的 QWidget 不接键盘（NoFocus），空格 / 方向键全按不动
         self.setFocusPolicy(Qt.StrongFocus)
         # 窗口底色给黑：视频是叠加层，抓图 / 首帧没到时露出来的是窗口背景，
@@ -283,7 +283,7 @@ class VideoWindow(QWidget):
         self._frame_ms = FALLBACK_FRAME_MS
         self.slider.setValue(0)
         self.lb_time.setText("0:00 / 0:00")
-        self.setWindowTitle(f"{os.path.basename(p)} — {CFG.title}")
+        self.setWindowTitle(f"{os.path.basename(p)} — {T(CFG.title)}")
         self.player.setSource(QUrl.fromLocalFile(os.path.abspath(p)))
         self.btn_prev.setEnabled(self.idx > 0)
         self.btn_next.setEnabled(self.idx < len(self.paths) - 1)

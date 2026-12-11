@@ -345,7 +345,7 @@ class PinWindow(QWidget):
         super().__init__(None, flags)
         self.setAttribute(Qt.WA_DeleteOnClose, False)
         self.setAttribute(Qt.WA_TranslucentBackground, False)
-        self.setWindowTitle(APP_NAME)
+        self.setWindowTitle(T(APP_NAME))
 
         d = pixmap.devicePixelRatio() or 1.0
         self.base_w = pixmap.width() / d

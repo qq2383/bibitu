@@ -68,7 +68,7 @@ class MainWindow(QWidget):
         super().__init__()
         self.palette = palette
         self.setObjectName("main")
-        self.setWindowTitle(CFG.title or CFG.name)
+        self.setWindowTitle(T(CFG.title or CFG.name))
         self.setWindowIcon(app_icon())
         self.setMinimumSize(880, 560)
         self.setStyleSheet(th.qss(palette))
@@ -406,6 +406,9 @@ class MainWindow(QWidget):
 
     def retranslate(self) -> None:
         """切语言后刷新本窗口的文字。已经建好的控件文字改不了，只能重设。"""
+        # 标题也算「文字」：manifest 里的 title 是英文原文，译文在语言包里，
+        # 切语言不重设的话，英文界面会一直挂着中文标题
+        self.setWindowTitle(T(CFG.title or CFG.name))
         self.btn_settings.setToolTip(T("Settings"))
         self.lb_status.setText(T("Ready"))
         self.rebuild_bar()

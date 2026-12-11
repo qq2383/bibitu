@@ -36,6 +36,7 @@ API_VERSION = 2
 # 本进程内唯一，但排查问题时一眼能认出来是谁）
 HK_MAIN = 0xB1B1
 HK_DELAY = 0xB1B2
+HK_REC = 0xB1B3
 
 DELAY_SECONDS = 3
 
@@ -79,8 +80,11 @@ def _show_main() -> None:
 
 # ------------------------------------------------------------------ 录屏 / 打开
 def _record() -> None:
-    """顶栏/托盘那个「录屏」。录制中再点 = 停止（不藏主窗，主窗早藏过了）。"""
+    """顶栏/托盘那个「录屏」，以及录屏热键。录制中再按 = 停止。"""
     global _flow
+    # 截图遮罩开着时按录屏键：先把那张收掉。两个全屏遮罩叠在一起，
+    # 上面那个抢键盘、下面那个不响应，看起来就是「按了没反应」
+    _close_overlay()
     if _flow is None:
         from .record import RecordingFlow
 
@@ -254,6 +258,10 @@ def _open_overlay() -> None:
 
 def _capture(delay: int = 0) -> None:
     """入口。delay > 0 = 延时截图（截下拉菜单、hover 提示这类一按键就消失的东西）。"""
+    # 正在选录制区域 / 确认条开着：截图遮罩压上去会把录制流程的焦点抢走，
+    # 用户看到的是两层面板叠在一起，谁都点不动
+    if _flow is not None and _flow.is_busy():
+        return
     # 连按两次热键 = 先收掉上一张
     _close_overlay()
     if delay <= 0:
@@ -277,7 +285,7 @@ def _hotkey_text(key: str, fallback: tuple[int, int]) -> str:
 
 
 def install_hotkeys() -> bool:
-    """按当前设置注册两颗热键。改设置后要重新调一次（先撤再注）。"""
+    """按当前设置注册三颗热键。改设置后要重新调一次（先撤再注）。"""
     global _filter
     if _filter is None:
         app = QApplication.instance()
@@ -287,11 +295,12 @@ def install_hotkeys() -> bool:
         app.installNativeEventFilter(_filter)
         _filter.bind(HK_MAIN, lambda: _capture(0))
         _filter.bind(HK_DELAY, lambda: _capture(DELAY_SECONDS))
+        _filter.bind(HK_REC, _record)
 
-    hk_unregister(HK_MAIN)
-    hk_unregister(HK_DELAY)
+    for hk in (HK_MAIN, HK_DELAY, HK_REC):
+        hk_unregister(hk)
 
-    ok_main = ok_delay = False
+    ok_main = ok_delay = ok_rec = False
     mods, vk = _hotkey_pair("hotkey", (CFG.MOD_ALT, 0x51))
     if hk_register(HK_MAIN, mods, vk):
         ok_main = True
@@ -303,6 +312,12 @@ def install_hotkeys() -> bool:
         ok_delay = True
     else:
         log(f"[capture] 延时热键 {CFG.format_hotkey(mods2, vk2)} 注册失败")
+
+    mods3, vk3 = _hotkey_pair("record_hotkey", (CFG.MOD_ALT, 0x57))
+    if hk_register(HK_REC, mods3, vk3):
+        ok_rec = True
+    else:
+        log(f"[capture] 录屏热键 {CFG.format_hotkey(mods3, vk3)} 注册失败")
 
     if ok_main:
         _api.status(
@@ -318,12 +333,21 @@ def install_hotkeys() -> bool:
                 "{key} is taken by another program — use the tray menu instead"
             ).format(key=CFG.format_hotkey(mods, vk))
         )
+    if not ok_rec:
+        # 录屏键单独说一句：它和截图键互不影响，被占了一般是输入法 /
+        # 录屏软件抢走了，用户得知道去设置里换一颗
+        _api.status(
+            _api.t("{key} is taken by another program — record from the tray menu").format(
+                key=CFG.format_hotkey(mods3, vk3)
+            )
+        )
     return ok_main
 
 
 def uninstall_hotkeys() -> None:
     hk_unregister(HK_MAIN)
     hk_unregister(HK_DELAY)
+    hk_unregister(HK_REC)
 
 
 # ------------------------------------------------------------------ 注册
@@ -345,18 +369,19 @@ def register(api) -> None:
         f"{api.t('Delayed capture (3s)')}\t"
         f"{_hotkey_text('delay_hotkey', (CFG.MOD_ALT | CFG.MOD_SHIFT, 0x51))}"
     )
+    hot_rec = lambda: (
+        f"{api.t('Record screen')}\t"
+        f"{_hotkey_text('record_hotkey', (CFG.MOD_ALT, 0x57))}"
+    )
 
-    # 托盘：两颗热键对应的入口放最上面，截图工具最高频的就是这两下
+    # 托盘：三颗热键对应的入口放最上面，截图工具最高频的就是这几下。
+    # 只留「按一下就有反应」的东西 —— 打开存档目录 / 打开图片这类低频入口
+    # 顶栏和图库里都有，塞进托盘只是让右键菜单变长
     api.tray_menu.add(hot_main, lambda: _capture(0), key="capture.now", order=10)
     api.tray_menu.add(
         hot_delay, lambda: _capture(DELAY_SECONDS), key="capture.delay", order=11
     )
-    api.tray_menu.add(
-        lambda: api.t("Open save folder"),
-        _open_save_dir,
-        key="capture.folder",
-        order=12,
-    )
+    api.tray_menu.add(hot_rec, _record, key="capture.tray.rec", order=12)
 
     # 顶栏：截图 / 录屏 / 打开。三个都是真功能，点了就干活
     from . import icons
@@ -370,7 +395,7 @@ def register(api) -> None:
         icon=_bar_icon(icons.shot_icon),
     )
     api.bar.add(
-        lambda: api.t("Record screen"),
+        lambda: f"{api.t('Record screen')}  ({_hotkey_text('record_hotkey', (CFG.MOD_ALT, 0x57))})",
         _record,
         key="capture.bar.rec",
         section="left",
@@ -405,21 +430,16 @@ def register(api) -> None:
         icon=_bar_icon(icons.grid_icon),
     )
 
-    # 托盘也补上这两个 —— 关到托盘之后顶栏就没了，热键之外得有地方点
-    api.tray_menu.add(
-        lambda: api.t("Record screen"), _record, key="capture.rec", order=13
-    )
-    api.tray_menu.add(
-        lambda: api.t("Open an image"), _open_image, key="capture.open", order=14
-    )
-
-    # 齿轮菜单：设置入口
-    api.settings_menu.add(
+    # 设置入口：注册成「设置面板」，不再单独占齿轮菜单一项 ——
+    # 齿轮里的「设置…」和托盘的「设置…」打开的就是这个面板。
+    # 以前这里是往 settings_menu 塞一个回调，而宿主那两个入口指向另一段
+    # 空实现（只弹「设置窗口还没做」），所以用户点哪边都没反应。
+    api.settings_panel.add(
         lambda: api.t("Screenshot settings…"),
-        _open_prefs,
+        _make_prefs,
         key="capture.prefs",
-        section="main",
         order=10,
+        on_saved=_prefs_saved,
     )
 
     # 主界面：默认就是「最近截图」，order 压过 demo 插件那页
@@ -437,36 +457,28 @@ def register(api) -> None:
 
 
 # ------------------------------------------------------------------ 杂项入口
-def _open_save_dir() -> None:
-    import os
-
-    d = CFG.save_dir()
-    try:
-        os.makedirs(d, exist_ok=True)
-    except Exception:
-        pass
-    try:
-        os.startfile(d)  # noqa: S606 (Windows 专用，就是要交给资源管理器)
-    except Exception as e:
-        _api.status(f"{_api.t('Cannot open folder')}: {e}")
-
-
-def _open_prefs() -> None:
-    from PySide6.QtWidgets import QDialog, QMessageBox
-
+def _make_prefs(parent=None):
+    """造一个设置对话框。宿主决定什么时候 exec，插件只管造。"""
     from .prefs import PrefsDialog
 
-    dlg = PrefsDialog(_win())
-    if dlg.exec() != QDialog.Accepted:
+    return PrefsDialog(parent)
+
+
+def _prefs_saved() -> None:
+    """用户点了「确定」——必须立刻重装热键。
+
+    改的是「按下去能不能出遮罩」，只写配置文件不重注册的话，
+    得重启才生效，等于没改。
+    """
+    from PySide6.QtWidgets import QMessageBox
+
+    if install_hotkeys():
         return
-    # 保存完必须立刻重装热键 —— 用户改的是「按下去能不能出遮罩」，
-    # 只写配置文件不重注册的话，得重启才生效，等于没改
-    if not install_hotkeys():
-        QMessageBox.warning(
-            _win(),
-            _api.t("Screenshot settings"),
-            _api.t(
-                "Saved, but the new hotkey is taken by another program.\n"
-                "It will not work until you pick a different one."
-            ),
-        )
+    QMessageBox.warning(
+        _win(),
+        _api.t("Screenshot settings"),
+        _api.t(
+            "Saved, but the new hotkey is taken by another program.\n"
+            "It will not work until you pick a different one."
+        ),
+    )

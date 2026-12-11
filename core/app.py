@@ -12,10 +12,11 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QApplication
 
-from . import i18n, settings
+from . import i18n, qtlang, settings
 from .config import CFG
 from . import theme as th
 from .i18n import T
+from .menus import SETTINGS_PANELS
 from .paths import log
 from .plugin_loader import load_all
 from .single_instance import SingleInstance
@@ -38,6 +39,10 @@ class Application:
         self.window = MainWindow(self.palette)
         self.tray = Tray(qapp)
         self._wire()
+
+        # Qt 自己那套控件（文本框右键菜单、文件对话框按钮）的翻译只能靠
+        # 它自带的 qtbase_*.qm —— 我们界面上的字仍走 core.i18n 的 json
+        qtlang.install(qapp, i18n.current())
 
     def _wire(self) -> None:
         w, t = self.window, self.tray
@@ -87,8 +92,51 @@ class Application:
         self.window.show_main()
 
     def settings(self) -> None:
-        self.window.set_status(T("Settings window is not built yet"))
-        log("设置入口被点击，窗口未实现")
+        """齿轮菜单和托盘里的「设置…」都落到这里：开业务注册的设置面板。
+
+        只有一个面板就直接开 —— 截图这种单功能 app 就是这样，少一层
+        「请选择要设置什么」的中间页；多个才先让用户挑。
+        面板自己负责界面和保存，宿主只管 exec，以及关掉后跑 on_saved
+        （重装热键这类收尾必须等对话框关闭才做，否则弹不出警告）。
+        """
+        panels = SETTINGS_PANELS.all()
+        if not panels:
+            self.window.set_status(T("Settings window is not built yet"))
+            log("设置入口被点击，但没有插件注册设置面板")
+            return
+        if len(panels) == 1:
+            self._open_panel(panels[0])
+            return
+
+        from PySide6.QtGui import QCursor
+        from PySide6.QtWidgets import QMenu
+
+        m = QMenu(self.window)
+        for p in panels:
+            text = p.text() if callable(p.text) else p.text
+            m.addAction(str(text), lambda _c=False, q=p: self._open_panel(q))
+        m.exec(QCursor.pos())
+        m.deleteLater()
+
+    def _open_panel(self, panel) -> None:
+        from PySide6.QtWidgets import QDialog
+
+        try:
+            dlg = panel.factory(self.window)
+        except Exception as e:
+            log(f"设置面板 {panel.key} 创建失败: {e}")
+            self.window.set_status(T("Cannot open settings"))
+            return
+        if not isinstance(dlg, QDialog):
+            log(f"设置面板 {panel.key} 返回的不是 QDialog: {type(dlg).__name__}")
+            return
+
+        accepted = dlg.exec() == QDialog.Accepted
+        if accepted and panel.on_saved is not None:
+            try:
+                panel.on_saved()
+            except Exception as e:
+                log(f"设置面板 {panel.key} 收尾出错: {e}")
 
     # ------------------------------------------------------------ 主题 / 语言
     def set_theme(self, theme_id: str) -> None:
@@ -106,9 +154,12 @@ class Application:
     def set_language(self, code: str) -> None:
         settings.update(language=code)
         real = i18n.set_lang(code)
+        # 界面文字先换，再换 Qt 内置的（右键菜单这类是每次弹出时现建，
+        # 换完不用重建控件）
+        qtlang.install(self.qapp, real)
         self.window.retranslate()
         self.tray.retranslate()
-        self.qapp.setApplicationDisplayName(CFG.name)
+        self.qapp.setApplicationDisplayName(T(CFG.name))
         self._fire(self.language_hooks, real, "language")
         log(f"语言切到 {code}（实际 {real}）")
 

@@ -298,3 +298,65 @@ class Registry:
 # 两个全局注册表：业务模块直接 import 往里 add，不必拿到 Tray / MainWindow 对象
 TRAY_MENU = Registry("tray", ("top", "main", "bottom", "quit"), "top")
 SETTINGS_MENU = Registry("setting", ("top", "appearance", "main", "bottom"), "main")
+
+
+# ---------------------------------------------------------------- 设置面板
+@dataclass
+class Panel:
+    key: str
+    text: Any                                   # str | Callable[[], str]
+    factory: Callable[[Any], Any]               # parent -> QDialog 实例
+    order: int = 100
+    owner: str = ""
+    on_saved: Callable[[], None] | None = None  # 用户点了「确定」之后跑
+
+
+class PanelRegistry:
+    """设置面板表。齿轮菜单和托盘里的「设置…」都开这里注册的面板。
+
+    为什么不挂在菜单项的回调上：设置面板要走「打开 → 改 → 确定 → 收尾」，
+    收尾（重装热键、刷界面）必须在对话框关掉之后才跑，挂在 QAction 上做不到。
+    插件只交出「怎么造这个对话框」，什么时候 exec、关掉之后做什么，宿主决定。
+    """
+
+    def __init__(self) -> None:
+        self._items: dict[str, Panel] = {}
+        self._seq = 0
+
+    def add(
+        self,
+        text: Any,
+        factory: Callable[[Any], Any],
+        *,
+        key: str | None = None,
+        order: int = 100,
+        owner: str = "",
+        on_saved: Callable[[], None] | None = None,
+    ) -> str:
+        self._seq += 1
+        k = key or f"panel#{self._seq}"
+        self._items[k] = Panel(k, text, factory, int(order), owner, on_saved)
+        return k
+
+    def remove(self, key: str) -> bool:
+        return self._items.pop(key, None) is not None
+
+    def remove_owner(self, owner: str) -> int:
+        if not owner:
+            return 0
+        drop = [k for k, p in self._items.items() if p.owner == owner]
+        for k in drop:
+            del self._items[k]
+        return len(drop)
+
+    def all(self) -> list[Panel]:
+        return sorted(self._items.values(), key=lambda p: (p.order, p.key))
+
+    def has_visible(self) -> bool:
+        return bool(self._items)
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+
+SETTINGS_PANELS = PanelRegistry()

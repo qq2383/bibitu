@@ -2,7 +2,7 @@
   "app_id": "Bibitu.Player.v1",
   "slug": "player",
   "name": "Bibitu Player",
-  "title": "比比播放器",
+  "title": "Bibitu Player",
   "version": "0.1.0-dev1",
   "icon": "app.ico",
   "plugins": ["video", "audio"],

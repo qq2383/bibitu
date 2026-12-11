@@ -4,6 +4,8 @@
   "_base": "",
   "_author": "",
   "_readme": "左边是程序里的英文原文，右边是中文。缺的词回落英文。",
+  "Bibitu": "比比图",
+  "Bibitu Player": "比比播放器",
   "Ready": "就绪",
   "Settings": "设置",
   "Capture": "截图",
@@ -19,6 +21,7 @@
   "Pink": "粉白",
   "Screenshot module is not connected yet": "截图模块还没接入",
   "Settings window is not built yet": "设置窗口还没做",
+  "Cannot open settings": "打不开设置",
   "Only the shell is here — main window and tray": "当前只有主窗口和托盘骨架",
   "Choose a folder": "选择一个文件夹",
   "Plugins failed": "插件加载失败"

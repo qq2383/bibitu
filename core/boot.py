@@ -58,7 +58,6 @@ def run(manifest_path: str) -> int:
 
     qapp = QApplication(sys.argv)
     qapp.setApplicationName(CFG.name)
-    qapp.setApplicationDisplayName(CFG.name)
     qapp.setApplicationVersion(CFG.version)
     qapp.setWindowIcon(app_icon())
 
@@ -69,6 +68,9 @@ def run(manifest_path: str) -> int:
         conf = settings.load()
         i18n.scan()
         i18n.set_lang(conf["language"])
+        # 显示名要在语言定下来之后设：任务是「窗口标题 - 显示名」拼出来的，
+        # 先设英文名的话，中文界面里任务栏会一直挂着英文
+        qapp.setApplicationDisplayName(i18n.T(CFG.name))
         palette = th.get(conf["theme"] or th.DEFAULT)
         qapp.setStyleSheet(th.qss(palette))
 

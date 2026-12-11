@@ -2,7 +2,7 @@
   "app_id": "Bibitu.Desktop.v3",
   "slug": "bibitu",
   "name": "Bibitu",
-  "title": "比比图",
+  "title": "Bibitu",
   "version": "3.0.0-dev1",
   "icon": "app.ico",
   "plugins": [

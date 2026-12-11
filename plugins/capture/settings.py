@@ -27,6 +27,11 @@ _OLD_DEFAULT_HOTKEYS = {"ALT+X"}
 
 DEFAULT_DELAY_HOTKEY = "Alt+Shift+Q"
 
+# 录屏热键：截图那颗键是 Alt+Q，录屏跟一个 Alt+W —— 同一排相邻，手腕不用挪，
+# 而且「Q 截图 / W 录像」不用另记一套逻辑。Alt+R 更贴 Record，但 R 在中排，
+# 单手按要挪手腕；这颗键一天按不了几次，还是以「和截图连着按顺手」为准
+DEFAULT_RECORD_HOTKEY = "Alt+W"
+
 # 播放记录 / 最近的地址最多留几条。表里同时背着「上次看到哪」，
 # 留太少会把没看完的挤掉，留太多下拉就看不清了
 HISTORY_MAX = 30
@@ -41,6 +46,8 @@ DEFAULTS = {
     # 选 Alt+Shift+Q 是因为它和截图热键同一个键位，手腕不用挪；
     # 但输入法常抢 Alt+Shift，被占了就在设置里换掉
     "delay_hotkey": DEFAULT_DELAY_HOTKEY,
+    # 录屏热键：按一下弹选区遮罩，和点顶栏「录屏」是同一条路；录制中再按 = 停
+    "record_hotkey": DEFAULT_RECORD_HOTKEY,
     "auto_save": True,             # 复制的同时往存档目录落一份
     "save_dir": "",                # 空 = 用 default_save_dir()
     "default_color": 0,            # 新标注的默认颜色下标（对应 editor.COLORS）
@@ -128,7 +135,7 @@ def config_path() -> str:
 def _coerce(key, val):
     """把用户手改过的值收拾成能用的类型。收拾不了就返回默认值。"""
     dflt = DEFAULTS[key]
-    if key in ("hotkey", "delay_hotkey"):
+    if key in ("hotkey", "delay_hotkey", "record_hotkey"):
         if isinstance(val, str) and parse_hotkey(val):
             return format_hotkey(*parse_hotkey(val))
         return dflt

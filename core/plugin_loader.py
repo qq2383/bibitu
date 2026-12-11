@@ -24,7 +24,7 @@ import traceback
 from . import i18n, settings
 from .config import CFG
 from .api import API_VERSION, BAR, PAGES, ShellAPI
-from .menus import SETTINGS_MENU, TRAY_MENU
+from .menus import SETTINGS_MENU, SETTINGS_PANELS, TRAY_MENU
 from .paths import log, plugins_dir
 
 
@@ -37,7 +37,7 @@ def _mod_name(plugin: str) -> str:
 def _purge(plugin: str, shell=None) -> None:
     """把一个插件注册过的东西全撤掉（加载失败、或将来禁用时用）。"""
     n = 0
-    for reg in (TRAY_MENU, SETTINGS_MENU):
+    for reg in (TRAY_MENU, SETTINGS_MENU, SETTINGS_PANELS):
         n += reg.remove_owner(plugin)
     n += BAR.remove_owner(plugin)
     n += PAGES.remove_owner(plugin)

@@ -4,12 +4,13 @@
 **看不到 MainWindow / Tray 的任何内部**。这样壳改布局时插件不会跟着崩，
 插件也没法一句话把别人的页面拆掉。
 
-四个注册点：
+四个注册点 + 一个设置面板注册点：
 
-    api.tray_menu      托盘右键菜单      → app.menus.TRAY_MENU
-    api.settings_menu  齿轮设置菜单      → app.menus.SETTINGS_MENU
-    api.bar            顶栏按钮          → BAR
-    api.pages          主界面内容页      → PAGES
+    api.tray_menu        托盘右键菜单      → app.menus.TRAY_MENU
+    api.settings_menu    齿轮设置菜单      → app.menus.SETTINGS_MENU
+    api.settings_panel   「设置…」的面板   → app.menus.SETTINGS_PANELS
+    api.bar              顶栏按钮          → BAR
+    api.pages            主界面内容页      → PAGES
 
 另外给了状态栏、日志、主题/语言变化的回调，以及当前配色 —— 插件图标
 必须能跟着主题换色，否则切到浅色主题白图标直接看不见。
@@ -28,7 +29,7 @@ from PySide6.QtWidgets import QWidget
 
 from . import theme as th
 from .i18n import T
-from .menus import SETTINGS_MENU, TRAY_MENU, Registry
+from .menus import SETTINGS_MENU, SETTINGS_PANELS, TRAY_MENU, Registry
 from .paths import log
 
 API_VERSION = 2          # 插件在 plugin.py 里声明自己要的版本，对不上就不装
@@ -207,6 +208,18 @@ class _BoundPages:
         return PAGES.remove(key)
 
 
+class _BoundPanels:
+    def __init__(self, owner: str) -> None:
+        self._owner = owner
+
+    def add(self, *a: Any, **kw: Any) -> str:
+        kw["owner"] = self._owner
+        return SETTINGS_PANELS.add(*a, **kw)
+
+    def remove(self, key: str) -> bool:
+        return SETTINGS_PANELS.remove(key)
+
+
 # ------------------------------------------------------------------ 门面
 class ShellAPI:
     """插件看到的全部东西。"""
@@ -217,6 +230,7 @@ class ShellAPI:
 
         self.tray_menu = _BoundMenu(TRAY_MENU, owner)
         self.settings_menu = _BoundMenu(SETTINGS_MENU, owner)
+        self.settings_panel = _BoundPanels(owner)
         self.bar = _BoundBar(owner)
         self.pages = _BoundPages(owner)
 
@@ -270,3 +284,14 @@ class ShellAPI:
     # ---- 手动触发一次刷新（注册完想让 UI 立刻出现时用）
     def refresh(self) -> None:
         self._shell.refresh_ui()
+
+    def open_settings(self) -> None:
+        """打开「设置」—— 和齿轮菜单 / 托盘里那一项同一个入口。
+
+        插件想在别处（托盘项、按钮）再给一个设置入口时调这个，
+        别自己再造一个对话框，否则两边的收尾逻辑会各跑各的。
+        """
+        try:
+            self._shell.settings()
+        except Exception as e:
+            log(f"打开设置失败: {e}")

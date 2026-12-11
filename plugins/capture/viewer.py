@@ -757,7 +757,7 @@ class ImageWindow(QWidget):
 
         # 标题里留文件名：顶栏省掉了它，标题栏再不给就没处看自己在看哪张
         self.setWindowTitle(
-            f"{os.path.basename(p)} — {CFG.title}" if ok else T("Cannot open this image")
+            f"{os.path.basename(p)} — {T(CFG.title)}" if ok else T("Cannot open this image")
         )
         self.lb_pos.setText(f"{self.idx + 1} / {len(self.paths)}")
         self.btn_prev.setEnabled(self.idx > 0)

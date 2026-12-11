@@ -11,8 +11,8 @@ PySide6 模块化重写。`core/` 是共用壳，具体产品只是 **壳 + 一�
 `if app_id == "player"` 这类判断，这套就白搭了 —— 加字段，别加分支。
 
 当前阶段：壳 + 插件机制完成；`capture`（截图/录屏/图库/标注）与 `media`
-（播放器内核，两个 app 共用）都已入库。播放器 app 目前是「拖入即播」的
-单窗形态，播放列表 / m3u8 还在做（见文末待办）。
+（播放器内核，两个 app 共用）都已入库。播放器 app 有左侧列表、连播、列表
+持久化；m3u8 还在做（见文末待办）。
 
 ## 跑起来
 
@@ -65,6 +65,8 @@ plugins/                插件目录（下面每个子目录一个插件）
   media/                播放器内核，两个 app 共用
     plugin.py           发布服务 media.open_video / 播放器 app 自己开窗
     player.py           PlayerWindow：播放·进度·倍速·逐帧·全屏·取帧（回调注入）
+    playlist.py         左侧列表控件：自然排序 / 双击切换 / 时长探测
+    plist.py            上次的播放列表（data/<slug>/media/plist.json）
     playpos.py          播放进度库（data/<slug>/media/playpos.json）
     settings.py         播放器自己的设置（倍速 / 音量 / 窗口几何）
     icons.py            播放器按钮图标
@@ -246,10 +248,10 @@ api.refresh()                      注册完想让界面立刻跟新时调
 - **内置视频播放**（`plugins/media/player.py`，两个 app 共用一份）：打开即播，
   底部一条控制条 ——
   上一集 / 退一帧 / 播放暂停 / 进一帧 / 下一集 / 进度（可拖）/ `0:12 / 1:30` /
-  倍速 / 取帧 / 静音 + 音量 / 全屏。
+  倍速 / 取帧 / 静音 + 音量 / 全屏（播放器 app 尾部还多「播放模式」「列表」两颗）。
   键盘：`Space` 播放暂停、`← →` ±5 秒、`[ ]` 倍速减/加档、`Home` 回到开头、
   `Ctrl+E` 取帧、`Ctrl+O` 打开文件、`↑ ↓` 音量、`M` 静音、`F` 全屏、`Esc` 退全屏、
-  `PageUp/PageDown` 换片。
+  `PageUp/PageDown` 换片、`L` 收放列表、`Delete` 从列表移除。
   画面上**单击**暂停（延迟 220ms 判断，不会和双击抢）、**双击**全屏。
   **倍速**：底栏那颗文字按钮（`0.5×`～`3×` 八档），点开菜单选，当前档打勾；
   选完写进 `media.json` 的 `player_rate`，下次开窗还是这个速度（音量、窗口位置
@@ -264,10 +266,21 @@ api.refresh()                      注册完想让界面立刻跟新时调
   逐帧按元数据里的帧率走（读不到按 30fps 估），点完报「第 N 帧 · 几秒」。
   播完按钮变「再看一遍」，点一下从头来，同时清掉进度记录。切集 / 关窗都会
   `stop` 并释放 source，不占着文件和解码器
-- **播放器 app（Bibitu Media）**：`run.bat player`，manifest 里 `start_visible=false`，
+- **播放器 app（Bibitu Media）**：`run.bat player`，manifest 里 `main_window=false`，
   插件自己开一扇窗；空窗会提示「把视频拖进来，或按 Ctrl+O 打开一个」。
-  拖文件 / 整个文件夹进来都行（文件夹递归取可播文件），现在还是单窗形态，
-  播放列表与 m3u8 未做
+  **左侧列表**（240px，`L` 收起 / 展开，收起状态也记住）：
+  - 拖文件进来是**追加**，拖文件夹进来是**整批替换**（递归取可播文件）
+  - 自然排序：`第2集` 在 `第10集` 前面，不按字典序
+  - 单击 / 回车切换，点正在播的那一行 = 播放暂停；`Delete` 从列表移除（不删文件）；
+    右键「播放这一项 / 从列表移除 / 添加视频文件 / 清空列表」
+  - 每项后面挂时长：后台排一个探测队列一个一个问（`PROBE_TIMEOUT_MS` 1.8 秒放弃），
+    探不到就不显示，绝不为了个时长把列表卡住
+  - **连播**：底栏那颗模式文字按钮在「顺序 / 循环 / 单集」之间轮换 ——
+    顺序 = 播完接下一集、到末尾停；循环 = 末尾回第一集；单集 = 原地重播。
+    连播只在带列表的窗口里生效，图库点进来的窗口播完就是播完
+  - **列表持久化**（`plist.py`）：关窗落 `data/<slug>/media/plist.json`，
+    重开列表还在、停在同一集、模式也一起恢复；恢复时不自动出声，
+    浮一句「上次停在这里 · 按空格播放」。已经不在的文件读的时候自动剔掉
 - **左栏自定义文件夹**：`+ 添加文件夹` 加进来的目录写进 `capture.json` 的
   `gallery_dirs`，下次打开还在；右键那一行能「从左栏移除」（当前正停在里面就退回存档目录）。
   固定项（存档/桌面/下载/图片文件夹）没有删除菜单
@@ -310,15 +323,18 @@ api.refresh()                      注册完想让界面立刻跟新时调
 | 文件 | 来源 | 改了什么 |
 |---|---|---|
 | `player.py` | capture/video.py 822 行 | 砍掉 capture 依赖：取帧改成 `on_frame(img, title)` 回调注入；无回调时不建取帧按钮；加空窗提示、拖放、Ctrl+O、窗口几何记忆；倍速/音量存 `media.json` |
+| `playlist.py` | — | 新写：左侧列表 + 自然排序 + 时长探测队列 + 右键菜单 |
+| `plist.py` | — | 新写：上次的列表 / 停在哪集 / 播放模式（`plist.json`） |
 | `playpos.py` | capture/playpos.py | 目录改 `data/<slug>/media/`，跟 app 走 |
-| `settings.py` | — | 新写：`media.json`（倍速 / 音量 / 窗口几何），不做热键那套 |
-| `icons.py` | capture/icons.py 播放器段 | 原样复制 8 个绘图函数（插件间不许 import，复制比共享现实） |
+| `settings.py` | — | 新写：`media.json`（倍速 / 音量 / 窗口几何 / 列表收起状态），不做热键那套 |
+| `icons.py` | capture/icons.py 播放器段 | 原样复制 8 个绘图函数 + 补一个列表图标（插件间不许 import，复制比共享现实） |
 
 插件间调用走 `api.publish` / `api.request`（`core/api.py` 的 `SERVICES`）——
 插件是动态加载的，`import` 兄弟插件会拿到第二份实例，图标/缓存/单例全分叉。
 
 **配置落点**：`data/<slug>/capture/capture.json`（截图设置）、
-`data/<slug>/media/media.json`（播放器设置）、`data/<slug>/media/playpos.json`（进度）。
+`data/<slug>/media/media.json`（播放器设置）、`data/<slug>/media/playpos.json`（进度）、
+`data/<slug>/media/plist.json`（上次的播放列表）。
 
 热键为什么是 Win32 `RegisterHotKey` 而不是 `QShortcut`：截图必须在别的程序在前台时响应，
 QShortcut 出了本窗口就失效。注册失败（被输入法/别的软件占）要说人话，不能静默。
@@ -332,7 +348,7 @@ QShortcut 出了本窗口就失效。注册失败（被输入法/别的软件占
   `bibitu_old/stream.py`（1149 行，纯标准库）已经把这块写通了 ——
   带分片缓存、预读、AES key 改写、Range 透传，S4 直接搬进来改名 `hls.py`，
   不要重写
-- **播放器 app 的播放列表**：左侧文件列表、自然排序、拖文件夹批量、连播、列表持久化
+- 播放器 app 的列表还缺：拖拽排序、按文件夹分组、把列表存成 m3u 文件
 - 图库里视频抽首帧（老 gallery.py 用 FFmpeg，一屏几十个视频会让打开慢好几秒，先不做）
 - 截图插件的图库还没有相册分组、拖拽排序、批量重命名
 - **audio 插件**：播放列表 + `mutagen` 读 ID3（Qt 的元数据支持太窄）

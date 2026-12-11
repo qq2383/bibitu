@@ -91,7 +91,8 @@ def _boot(api) -> None:
     try:
         from .player import PlayerWindow
 
-        win = PlayerWindow([], api, 0, None)
+        # 播放器 app：带左侧列表（拖进来的片子排在左边，双击切换、播完接下一集）
+        win = PlayerWindow([], api, 0, None, list_panel=True)
         win.quit_on_close = True
         win.show()
         win.raise_()

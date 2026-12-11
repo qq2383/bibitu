@@ -24,10 +24,16 @@
     F / 双击画面          全屏、退出全屏
     Esc                  退出全屏；不在全屏就关窗
     ‹ › / PgUp PgDn      上一个 / 下一个视频
+    L                     收起 / 展开左侧列表（只有播放器 app 有列表）
+    Delete               从列表里去掉选中项（不删文件）
     ◀| |▶ 底栏按钮        逐帧挪一格
 
 进度会记：关窗、切集、播放中每 15 秒各落一次盘（playpos.py），下次打开
 同一个文件接着放；已经看到末尾的（剩不到 25 秒）当成看完，下次从头。
+
+播放列表（list_panel=True 时才有）：左侧一列，拖文件夹进来整批替换，
+拖文件进来追加；双击即播，播完按播放模式接下一集。列表本身存在
+plist.json，关掉重开还在，停在同一集。
 
 只播本地文件（m3u8 / 网络流在 hls.py 那一层做，这里只认本地路径）。
 """
@@ -41,7 +47,8 @@ from PySide6.QtGui import QColor, QGuiApplication, QPalette
 from PySide6.QtMultimedia import QAudioOutput, QMediaMetaData, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
-    QFileDialog, QHBoxLayout, QLabel, QMenu, QPushButton, QSlider, QVBoxLayout, QWidget,
+    QFileDialog, QHBoxLayout, QLabel, QMenu, QMessageBox, QPushButton, QSlider,
+    QVBoxLayout, QWidget,
 )
 
 from core.config import CFG
@@ -50,7 +57,9 @@ from core.mediafile import fmt_time, is_video
 
 from . import icons
 from . import playpos
+from . import plist
 from . import settings as S
+from .playlist import PANEL_W, PlaylistPanel, sort_paths
 
 STEP_MS = 5000          # ← → 一次跳几秒
 VOL_STEP = 5
@@ -60,6 +69,16 @@ SAY_MS = 2600           # 画面提示条挂多久
 SAVE_POS_MS = playpos.SAVE_EVERY_MS   # 播放中多久落一次进度
 RESUME_TRIES = 8        # 续播最多重发几次 seek（每次间隔 150ms ≈ 追 1.2 秒）
 RESUME_RETRY_MS = 150
+MIN_W = 660             # 控制条能塞下的最小宽度（再加列表宽度）
+
+# 播放模式：顺序（播完这集接下一集，到末尾停）/ 列表循环 / 单集循环
+MODES = ("order", "all", "one")
+MODE_TEXT = {"order": "Order", "all": "Loop", "one": "One"}
+MODE_TIP = {
+    "order": "Play mode: next in list, stop at the end",
+    "all": "Play mode: loop the whole list",
+    "one": "Play mode: repeat this one",
+}
 
 # 倍速档位。0.5 起：再慢就听不清人声；3x 封顶：再快 Qt 后端就开始丢帧
 RATES = (0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0)
@@ -93,15 +112,32 @@ class PlayerWindow(QWidget):
     """一扇窗播一段（同目录的视频一起进来，用 ‹ › 翻）。"""
 
     def __init__(self, paths=None, api=None, index: int = 0,
-                 on_frame=None, parent=None) -> None:
+                 on_frame=None, list_panel: bool = False, parent=None) -> None:
         super().__init__(parent, Qt.Window)
         self.api = api
         # on_frame(img, title) -> 存好的绝对路径 / None。None 表示这个窗口
         # 不接取帧业务（播放器 app），按钮和快捷键一起关掉
         self.on_frame = on_frame
         self.quit_on_close = False      # 播放器 app 关窗即退；截图工具里不退出
+        # list_panel：这个窗口带不带左侧列表。只有播放器 app 带 ——
+        # 截图工具是从图库点进来的，列表由图库负责，再套一层是重复
+        self.list_panel = list_panel
+        self.panel = None
+        self._mode = "order"
+        self._restored = False    # 列表是从上次的 plist.json 恢复的（不自动播）
+        # 排序要和 set_paths 一致：调用方给的下标是「它那排里的第几个」，
+        # 排完顺序变了就得按路径重新找回同一个文件
+        _want = ""
+        try:
+            _want = os.path.abspath((paths or [])[index])
+        except Exception:
+            _want = ""
         self.paths = [p for p in (paths or []) if os.path.isfile(p)]
-        self.idx = max(0, min(index, len(self.paths) - 1)) if self.paths else 0
+        if self.list_panel:
+            self.paths = sort_paths(self.paths)
+            self.idx = self.paths.index(_want) if _want in self.paths else 0
+        else:
+            self.idx = max(0, min(index, len(self.paths) - 1)) if self.paths else 0
         self._seeking = False       # 拖进度条时别让 positionChanged 抢方向盘
         self._ended = False         # 播完了：按钮换成「重播」
         # 取帧：QVideoWidget 的 sink 自己留着最近一帧（videoFrame()），
@@ -128,11 +164,21 @@ class PlayerWindow(QWidget):
             self._volume = DEFAULT_VOL
         if not (0 <= self._volume <= 100):
             self._volume = DEFAULT_VOL
+        self._panel_open = bool(cfg.get("panel_open", True))
+        # 上次的列表：只有播放器 app 自己开的那扇窗才恢复。从图库点进来的
+        # 窗口列表由调用方给，恢复一份「上次的」会把这次要看的片子顶掉
+        if self.list_panel and not self.paths:
+            last = plist.load()
+            if last["items"]:
+                self.paths = last["items"]
+                self.idx = last["idx"]
+                self._mode = last["mode"]
+                self._restored = True
 
         self.setObjectName("main")
         # 660 是控制条的下限：比 600 多出的 60 给了倍速按钮，
-        # 再窄下去进度条会被挤到几十像素，拖不准
-        self.setMinimumSize(660, 380)
+        # 再窄下去进度条会被挤到几十像素，拖不准。列表展开时再加一个列表宽
+        self.setMinimumSize(MIN_W, 380)
         self.setWindowTitle(T(CFG.title))
         # 默认的 QWidget 不接键盘（NoFocus），空格 / 方向键全按不动
         self.setFocusPolicy(Qt.StrongFocus)
@@ -220,11 +266,26 @@ class PlayerWindow(QWidget):
         self._click_timer.setInterval(220)
         self._click_timer.timeout.connect(self.toggle)
 
-        v = QVBoxLayout(self)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(0)
-        v.addWidget(self.video, 1)
-        v.addWidget(self._build_bar())
+        # 布局：左边列表（可选）+ 右边「画面 / 控制条」。
+        # 右边这列故意不套一层 QWidget：套了以后 video 的父对象就不是窗口，
+        # 提示条（窗口的子控件）按 video.geometry() 定位会整体偏一个列表宽
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        if self.list_panel:
+            self.panel = PlaylistPanel(self._pal(), self)
+            self.panel.setVisible(self._panel_open)
+            self.panel.activated.connect(self._play_index)
+            self.panel.add_requested.connect(self.open_files)
+            self.panel.remove_requested.connect(self._remove_indexes)
+            self.panel.clear_requested.connect(self._clear_list)
+            root.addWidget(self.panel)
+        stage = QVBoxLayout()
+        stage.setContentsMargins(0, 0, 0, 0)
+        stage.setSpacing(0)
+        stage.addWidget(self.video, 1)
+        stage.addWidget(self._build_bar())
+        root.addLayout(stage, 1)
 
         self.player.positionChanged.connect(self._on_pos)
         self.player.durationChanged.connect(self._on_dur)
@@ -236,8 +297,16 @@ class PlayerWindow(QWidget):
         self._restore_geometry()
         self._centered_once = False     # 居中只在第一次显示时做一次
 
+        if self.panel is not None:
+            self.panel.set_items(self.paths, self.idx)
+        self._apply_min_width()
+
         if self.paths:
-            self._load(self.idx, autoplay=True)
+            # 恢复出来的那块不自动出声（可能只是打开看一眼），画面停在
+            # 续播点，给一句提示；调用方指定要播的片子才自动播
+            self._load(self.idx, autoplay=not self._restored)
+            if self._restored:
+                self._say(T("Resume where you left off · Space to play"))
         else:
             self._show_empty()
 
@@ -333,6 +402,31 @@ class PlayerWindow(QWidget):
         self.btn_fs.clicked.connect(self.toggle_full)
         h.addWidget(self.btn_fs)
 
+        # 播放模式 / 列表开关只有带列表的窗口才有（播放器 app）。
+        # 模式用文字按钮，理由同倍速：「顺序 / 循环 / 单集」三个词比任何
+        # 循环图标都好认，不用点开也知道当前是什么
+        self.btn_mode = None
+        self.btn_list = None
+        if self.list_panel:
+            self.btn_mode = QPushButton("", bar)
+            self.btn_mode.setObjectName("vmode")
+            self.btn_mode.setFixedSize(46, 34)
+            self.btn_mode.setFocusPolicy(Qt.NoFocus)
+            self.btn_mode.setCursor(Qt.PointingHandCursor)
+            self.btn_mode.setStyleSheet(
+                "QPushButton{background:transparent;border:none;"
+                f"color:{self._pal().text};"
+                "font-size:12px;font-family:'Microsoft YaHei';}"
+                f"QPushButton:hover{{color:{self._pal().accent};}}"
+            )
+            self.btn_mode.clicked.connect(lambda *_: self._cycle_mode())
+            h.addWidget(self.btn_mode)
+            self._sync_mode()
+
+            self.btn_list = self._btn(icons.list_icon(), T("Playlist (L)"))
+            self.btn_list.clicked.connect(lambda *_: self._toggle_panel())
+            h.addWidget(self.btn_list)
+
         self._paint_bar(bar)
         return bar
 
@@ -384,17 +478,38 @@ class PlayerWindow(QWidget):
 
     # ------------------------------------------------------------ 播放控制
     def set_paths(self, paths, index: int = 0) -> None:
-        self.paths = [p for p in paths if os.path.isfile(p)]
-        self.idx = max(0, min(index, len(self.paths) - 1)) if self.paths else 0
-        self._load(self.idx, autoplay=True)
+        """整批换片。list_panel 的窗口顺手自然排序 —— 拖一个剧集文件夹进来，
+        `第10集` 不该跑到 `第2集` 前面."""
+        want = ""
+        try:
+            want = os.path.abspath(paths[index])
+        except Exception:
+            want = ""
+        good = [p for p in paths if os.path.isfile(p)]
+        if self.list_panel:
+            good = sort_paths(good)
+            i = good.index(want) if want in good else 0
+        else:
+            i = max(0, min(index, len(good) - 1)) if good else 0
+        # 换 paths 之前先把上一段的进度记下来：换完再记，file/时长/位置
+        # 三者对不上，会把旧片的位置写到新片头上
+        self._save_pos()
+        self.paths = good
+        self.idx = i
+        self._restored = False
+        if self.panel is not None:
+            self.panel.set_items(good, i)
+        self._save_list()
+        self._load(i, autoplay=True, save_prev=False)
 
-    def _load(self, i: int, autoplay: bool = True) -> None:
+    def _load(self, i: int, autoplay: bool = True, save_prev: bool = True) -> None:
         if not self.paths:
             self._show_empty()
             return
         # 先把上一段的进度记下来：这会儿 self.idx 还指着旧片，
         # 等下面改完 idx，存的就是新片的位置了（0）—— 等于白丢
-        self._save_pos()
+        if save_prev:
+            self._save_pos()
         self.idx = max(0, min(i, len(self.paths) - 1))
         p = self.paths[self.idx]
         self._ended = False
@@ -415,15 +530,145 @@ class PlayerWindow(QWidget):
         self.player.setPlaybackRate(self._rate)
         self.btn_prev.setEnabled(self.idx > 0)
         self.btn_next.setEnabled(self.idx < len(self.paths) - 1)
+        if self.panel is not None:
+            self.panel.set_current(self.idx)
         self._hide_empty()
         if autoplay:
             self.player.play()
         self._sync_play()
+        self._save_list()
 
     def _step(self, delta: int) -> None:
         if len(self.paths) < 2:
             return
         self._load(self.idx + delta, autoplay=True)
+
+    # ------------------------------------------------------------ 播放列表
+    def _play_index(self, i: int) -> None:
+        """列表里点了一行 / 按了回车。"""
+        if not (0 <= i < len(self.paths)):
+            return
+        if i == self.idx and self.player.playbackState() != QMediaPlayer.StoppedState:
+            # 点正在播的那一行 = 播放 / 暂停，跟点画面一致
+            self.toggle()
+            return
+        self._load(i, autoplay=True)
+
+    def _apply_min_width(self) -> None:
+        # 用 _panel_open 而不是 panel.isVisible()：窗口还没 show() 的时候
+        # 子控件的 isVisible() 恒为 False，会把列表宽度漏掉
+        w = MIN_W + (PANEL_W if self.panel is not None and self._panel_open else 0)
+        self.setMinimumSize(w, 380)
+
+    def _toggle_panel(self) -> None:
+        if self.panel is None:
+            return
+        show = not self._panel_open
+        self._panel_open = show
+        self.panel.setVisible(show)
+        self._apply_min_width()
+        S.update(panel_open=show)
+        self._say(T("Playlist shown") if show else T("Playlist hidden"))
+
+    def _sync_mode(self) -> None:
+        if self.btn_mode is None:
+            return
+        self.btn_mode.setText(T(MODE_TEXT[self._mode]))
+        self.btn_mode.setToolTip(T(MODE_TIP[self._mode]))
+
+    def _cycle_mode(self) -> None:
+        i = MODES.index(self._mode) if self._mode in MODES else 0
+        self._mode = MODES[(i + 1) % len(MODES)]
+        self._sync_mode()
+        self._say(T("Play mode: {mode}").format(mode=T(MODE_TEXT[self._mode])))
+        self._save_list()
+
+    def _auto_next(self) -> bool:
+        """一集播完，按模式决定接哪一集。True = 已经换了片接着播。
+
+        只有带列表的窗口才连播：图库点进来的窗口只播你点的那一段，
+        播完突然跳到目录里的下一个文件会让人莫名其妙。
+        """
+        n = len(self.paths)
+        if n == 0 or not self.list_panel:
+            return False
+        if self._mode == "one":
+            self._load(self.idx, autoplay=True)
+            return True
+        if self.idx + 1 < n:
+            self._load(self.idx + 1, autoplay=True)
+            return True
+        if self._mode == "all":
+            self._load(0, autoplay=True)
+            return True
+        return False
+
+    def _save_list(self) -> None:
+        if not self.list_panel:
+            return
+        if not self.paths:
+            plist.clear()
+            return
+        plist.save(self.paths, self.idx, self._mode)
+
+    def _remove_indexes(self, rows) -> None:
+        """从列表里去掉几行。只动列表，不碰磁盘上的文件。"""
+        if not self.paths:
+            return
+        drop = set()
+        for r in rows or []:
+            try:
+                drop.add(int(r))
+            except (TypeError, ValueError):
+                continue
+        if not drop:
+            return
+        cur = self.paths[self.idx] if self.idx < len(self.paths) else ""
+        keep = [p for i, p in enumerate(self.paths) if i not in drop]
+        self._save_pos()            # 按旧列表记下当前进度，再动列表
+        if not keep:
+            self._stop_and_clear()
+            return
+        if cur in keep:
+            # 删的是别的行：正在播的那一段原样放着，一秒都不该断
+            self.paths = keep
+            self.idx = keep.index(cur)
+            if self.panel is not None:
+                self.panel.set_items(self.paths, self.idx)
+            self._save_list()
+            return
+        # 删掉的正是正在播的那集：顶上来的那一集接着播
+        self.player.stop()
+        nxt = min(min(drop), len(keep) - 1)
+        self.paths = keep
+        self.idx = nxt
+        if self.panel is not None:
+            self.panel.set_items(self.paths, self.idx)
+        self._load(nxt, autoplay=True, save_prev=False)
+
+    def _clear_list(self) -> None:
+        if not self.paths:
+            return
+        if QMessageBox.question(
+            self, T("Clear list"),
+            T("Remove all {n} items from the list? Files are not deleted.")
+            .format(n=len(self.paths)),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) != QMessageBox.Yes:
+            return
+        self._stop_and_clear()
+
+    def _stop_and_clear(self) -> None:
+        self._save_pos()
+        self.player.stop()
+        self.player.setSource(QUrl())
+        self.paths = []
+        self.idx = 0
+        self._restored = False
+        if self.panel is not None:
+            self.panel.set_items([], -1)
+        self._show_empty()
+        self._save_list()
 
     def toggle(self) -> None:
         if not self.paths:
@@ -598,9 +843,12 @@ class PlayerWindow(QWidget):
 
     def _on_status(self, status) -> None:
         if status == QMediaPlayer.EndOfMedia:
-            self._ended = True
             # 看完了就把记录清掉：下次再双击应该从头，而不是停在尾声
             self._drop_pos()
+            # 列表里还有下一集就直接接上（顺序 / 循环 / 单集三种模式）
+            if self._auto_next():
+                return
+            self._ended = True
             self._sync_play()
         elif status == QMediaPlayer.InvalidMedia:
             self.setWindowTitle(T("Cannot play this video"))
@@ -845,7 +1093,11 @@ class PlayerWindow(QWidget):
             self._say(T("No playable video in what you dropped"))
             return
         e.acceptProposedAction()
-        if self.paths:
+        # 拖文件夹进来 = 「播这个文件夹」，整批换掉（顺手自然排序）；
+        # 拖几个文件 = 追加到现有列表后面
+        if self.list_panel and any(os.path.isdir(p) for p in paths):
+            self.set_paths(sort_paths(good), 0)
+        elif self.paths:
             self.set_paths(self.paths + good, len(self.paths))
         else:
             self.set_paths(good, 0)
@@ -878,6 +1130,11 @@ class PlayerWindow(QWidget):
             self._step(-1)
         elif k == Qt.Key_PageDown:
             self._step(1)
+        elif k == Qt.Key_L:
+            self._toggle_panel()
+        elif k == Qt.Key_Delete:
+            if self.panel is not None:
+                self.panel.remove_selected()
         elif k in (Qt.Key_F, Qt.Key_F11):
             self.toggle_full()
         elif k == Qt.Key_Escape:
@@ -896,6 +1153,10 @@ class PlayerWindow(QWidget):
         self._save_pos()
         playpos.flush()
         self._save_geometry()
+        # 列表、停在哪一集、播放模式一起记住：下次开还是这一摊
+        self._save_list()
+        if self.panel is not None:
+            self.panel.shutdown()
         # 释放解码器：不 stop 的话后台还在跑，句柄也占着文件
         self.player.stop()
         self.player.setSource(QUrl())

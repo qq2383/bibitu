@@ -26,5 +26,22 @@
   "Save failed: cannot write to the archive folder": "保存失败：写不进存档目录",
   "Space plays / pauses · Ctrl+E grabs the current frame": "空格播放/暂停 · Ctrl+E 取当前帧",
   "This window cannot grab frames": "这个窗口不能取帧",
-  "Unmute (M)": "取消静音（M）"
+  "Unmute (M)": "取消静音（M）",
+  "Playlist": "播放列表",
+  "Add video files": "添加视频文件",
+  "Play this one": "播放这一项",
+  "Remove from list": "从列表移除",
+  "Clear list": "清空列表",
+  "Playlist (L)": "播放列表 (L)",
+  "Playlist shown": "已展开播放列表",
+  "Playlist hidden": "已收起播放列表",
+  "Order": "顺序",
+  "Loop": "循环",
+  "One": "单集",
+  "Play mode: next in list, stop at the end": "播放模式：顺序播放（播完接下一集，到末尾停）",
+  "Play mode: loop the whole list": "播放模式：列表循环",
+  "Play mode: repeat this one": "播放模式：单集循环",
+  "Play mode: {mode}": "播放模式：{mode}",
+  "Resume where you left off · Space to play": "上次停在这里 · 按空格播放",
+  "Remove all {n} items from the list? Files are not deleted.": "把 {n} 项全部移出列表？（只移出列表，不删文件）"
 }

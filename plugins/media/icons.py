@@ -173,3 +173,12 @@ def fullscreen_icon(color: str = "#E6E6F0", exit_: bool = False) -> QIcon:
         p.drawLine(QPointF(ax, ay), QPointF(ax + dx * arm, ay))
         p.drawLine(QPointF(ax, ay), QPointF(ax, ay + dy * arm))
     return _done(pm, p)
+
+
+def list_icon(color: str = "#E6E6F0") -> QIcon:
+    """播放列表：三条横线，左边一小方块当「条目」。"""
+    pm, p = _canvas(color=color)
+    for y in (4.6, 9.0, 13.4):
+        p.drawRect(QRectF(3.0, y - 1.0, 2.2, 2.2))
+        p.drawLine(QPointF(7.6, y), QPointF(14.8, y))
+    return _done(pm, p)

@@ -27,6 +27,9 @@ DEFAULTS = {
     "win_h": 640,
     "win_x": -1,
     "win_y": -1,
+    # 播放器 app 的左侧列表展开着没有。收起状态也要记住：
+    # 有人只想看画面，不希望每次开窗都先看见一列片名
+    "panel_open": True,
 }
 
 _cache: dict | None = None
@@ -64,6 +67,8 @@ def _coerce(key: str, val):
             return int(val)
         except Exception:
             return dflt
+    if key == "panel_open":
+        return bool(val)
     return dflt
 
 

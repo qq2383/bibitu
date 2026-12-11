@@ -1,7 +1,8 @@
-"""Bibitu Player 入口 —— 视频 / 音乐。
+"""Bibitu Media 入口 —— 独立视频播放器。
 
-与 apps/bibitu/main.py 的差别只有 manifest 那份清单：装 video + audio，
-不要截屏；关窗即退出，不留托盘。
+与 apps/bibitu/main.py 的差别只有 manifest 那份清单：只装 media 插件，
+不装 capture（没有托盘、热键、图库）；`main_window=false` 让壳连那个
+「顶栏 + 页面 + 状态栏」的主窗口都不建，由 media 插件自己开一扇播放器窗。
 """
 
 from __future__ import annotations

@@ -1,28 +1,35 @@
 # -*- coding: utf-8 -*-
-"""本地视频播放。不联网、不转码，Qt 的 QMediaPlayer 直接吃解码器。
+"""播放器窗口 —— 一份代码，两个 app 用。
 
-为什么单独一扇窗而不是塞进看图窗：视频要的是「播放器骨架」—— 进度条、
-播放态、音量、全屏，看图窗那套标注工具一个都用不上；硬塞进去两边都别扭。
+调用方两种：
 
-交互按最常见的播放器来（双击图库里的视频就是播，不用先选播放器）：
+    · 截图工具（capture）：图库双击视频 → `on_frame` 传进来，Ctrl+E 把当前帧
+      变成 PNG 存进存档目录并开标注窗，也就是「取帧」那条链路
+    · 播放器 app（本插件自带）：`on_frame=None` → 取帧按钮直接不出现，
+      Ctrl+E 也按不动。媒体播放器上挂个「打开标注窗」是错的
+
+为什么单独一扇窗而不是塞进看图窗：视频要的是播放器骨架（进度条、播放态、
+音量、全屏），看图窗那套标注工具一个都用不上。
+
+交互（沿用旧播放器的约定，用户已经形成肌肉记忆）：
 
     Space / 点画面        播放、暂停
     ← →                  后退、前进 5 秒
     [ ]                   倍速 减 / 加一档
     Home                 回到开头（同时清掉「上次看到哪」）
-    Ctrl+E               取这一帧：存成 PNG 进存档目录，顺手打开标注
+    Ctrl+E               取这一帧（只有接了 on_frame 的窗口才有）
+    Ctrl+O               打开文件
     ↑ ↓                  音量 ±5
     M                    静音
     F / 双击画面          全屏、退出全屏
     Esc                  退出全屏；不在全屏就关窗
-    ‹ ›                  同目录上一个 / 下一个视频
-    ◀| |▶ 底栏按钮        逐帧挪一格（取帧前用它对准画面）
+    ‹ › / PgUp PgDn      上一个 / 下一个视频
+    ◀| |▶ 底栏按钮        逐帧挪一格
 
-进度会记：关窗、切集、播放中每 15 秒各落一次盘（playpos.py），下次双击
+进度会记：关窗、切集、播放中每 15 秒各落一次盘（playpos.py），下次打开
 同一个文件接着放；已经看到末尾的（剩不到 25 秒）当成看完，下次从头。
 
-只播本地文件：m3u8 那种网络流要另配中转和缓存，跟「简单视频播放」是两件事，
-不做半成品。
+只播本地文件（m3u8 / 网络流在 hls.py 那一层做，这里只认本地路径）。
 """
 
 from __future__ import annotations
@@ -34,17 +41,16 @@ from PySide6.QtGui import QColor, QGuiApplication, QPalette
 from PySide6.QtMultimedia import QAudioOutput, QMediaMetaData, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
-    QHBoxLayout, QLabel, QMenu, QPushButton, QSlider, QVBoxLayout, QWidget,
+    QFileDialog, QHBoxLayout, QLabel, QMenu, QPushButton, QSlider, QVBoxLayout, QWidget,
 )
 
 from core.config import CFG
 from core.i18n import T
+from core.mediafile import fmt_time, is_video
 
 from . import icons
-from . import naming
 from . import playpos
 from . import settings as S
-from .media import is_video
 
 STEP_MS = 5000          # ← → 一次跳几秒
 VOL_STEP = 5
@@ -58,14 +64,43 @@ RESUME_RETRY_MS = 150
 # 倍速档位。0.5 起：再慢就听不清人声；3x 封顶：再快 Qt 后端就开始丢帧
 RATES = (0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0)
 
+VIDEO_FILTER = ("Videos (*.mp4 *.mkv *.mov *.webm *.avi *.flv *.m4v *.ts "
+                "*.m2ts *.wmv *.mpg *.mpeg);;All files (*.*)")
 
-class VideoWindow(QWidget):
+
+def collect_videos(paths) -> list[str]:
+    """把文件/文件夹混着的一堆路径摊平成可播文件清单（递归取文件夹）。
+
+    排序交给调用方：单窗播放按给进来的顺序翻，播放列表那边要自然排序。
+    """
+    out: list[str] = []
+    for p in paths:
+        try:
+            if os.path.isdir(p):
+                for root, _dirs, files in os.walk(p):
+                    for f in files:
+                        q = os.path.join(root, f)
+                        if is_video(q):
+                            out.append(os.path.abspath(q))
+            elif os.path.isfile(p) and is_video(p):
+                out.append(os.path.abspath(p))
+        except OSError:
+            continue
+    return out
+
+
+class PlayerWindow(QWidget):
     """一扇窗播一段（同目录的视频一起进来，用 ‹ › 翻）。"""
 
-    def __init__(self, paths, api=None, index: int = 0, parent=None) -> None:
+    def __init__(self, paths=None, api=None, index: int = 0,
+                 on_frame=None, parent=None) -> None:
         super().__init__(parent, Qt.Window)
         self.api = api
-        self.paths = [p for p in paths if os.path.isfile(p)]
+        # on_frame(img, title) -> 存好的绝对路径 / None。None 表示这个窗口
+        # 不接取帧业务（播放器 app），按钮和快捷键一起关掉
+        self.on_frame = on_frame
+        self.quit_on_close = False      # 播放器 app 关窗即退；截图工具里不退出
+        self.paths = [p for p in (paths or []) if os.path.isfile(p)]
         self.idx = max(0, min(index, len(self.paths) - 1)) if self.paths else 0
         self._seeking = False       # 拖进度条时别让 positionChanged 抢方向盘
         self._ended = False         # 播完了：按钮换成「重播」
@@ -80,12 +115,19 @@ class VideoWindow(QWidget):
         self._resume_plan = 0
         self._resume_try = 0        # 正在追的目标；落地后清 0
         self._resume_left = 0       # 还能追几次，别无限重发
+        cfg = S.load()
         try:
-            self._rate = float(S.load().get("player_rate") or 1.0)
+            self._rate = float(cfg.get("player_rate") or 1.0)
         except Exception:
             self._rate = 1.0
         if self._rate not in RATES:
             self._rate = 1.0
+        try:
+            self._volume = int(cfg.get("player_volume"))
+        except Exception:
+            self._volume = DEFAULT_VOL
+        if not (0 <= self._volume <= 100):
+            self._volume = DEFAULT_VOL
 
         self.setObjectName("main")
         # 660 是控制条的下限：比 600 多出的 60 给了倍速按钮，
@@ -101,11 +143,13 @@ class VideoWindow(QWidget):
         _pal.setColor(QPalette.Window, QColor("#000000"))
         self.setPalette(_pal)
         self.setAutoFillBackground(True)
+        # 拖入文件 / 文件夹（播放器 app 的主入口就是这个）
+        self.setAcceptDrops(True)
 
         self.player = QMediaPlayer(self)
         self.audio = QAudioOutput(self)
         self.player.setAudioOutput(self.audio)
-        self.audio.setVolume(DEFAULT_VOL / 100.0)
+        self.audio.setVolume(self._volume / 100.0)
         # 倍速在 setSource 前后设都行，但必须每片都设：换 source 后
         # playbackRate 会被后端重置回 1.0（Qt 6 的行为）
         self.player.setPlaybackRate(self._rate)
@@ -127,6 +171,19 @@ class VideoWindow(QWidget):
             self._sink.videoFrameChanged.connect(self._on_frame)
         except Exception:
             self._sink = None       # 老 Qt 没有 videoSink()：取帧会提示没画面
+
+        # 空窗提示：播放器 app 启动时手上没有文件，得告诉人能干什么。
+        # 它和提示条一样是浮层，摆在视频区正中
+        self._empty = QLabel(self)
+        self._empty.setObjectName("vempty")
+        self._empty.setAlignment(Qt.AlignCenter)
+        self._empty.setWordWrap(True)
+        self._empty.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._empty.setStyleSheet(
+            "QLabel#vempty{color:#8A8A9A;font-size:13px;"
+            "font-family:'Microsoft YaHei';background:transparent;}"
+        )
+        self._empty.hide()
 
         # 画面上的提示条：取帧「存哪了」「第几帧」得当场说一声，
         # 控制条上没地方塞长句子。做成浮动 QLabel 叠在画面下沿
@@ -176,12 +233,13 @@ class VideoWindow(QWidget):
         self.player.metaDataChanged.connect(self._read_rate)
         self.player.errorOccurred.connect(self._on_error)
 
-        scr = QGuiApplication.primaryScreen().availableGeometry()
-        w = min(1000, int(scr.width() * 0.7))
-        h = min(640, int(scr.height() * 0.7))
-        self.resize(w, h)
+        self._restore_geometry()
+        self._centered_once = False     # 居中只在第一次显示时做一次
 
-        self._load(self.idx, autoplay=True)
+        if self.paths:
+            self._load(self.idx, autoplay=True)
+        else:
+            self._show_empty()
 
     # ------------------------------------------------------------ 控制条
     def _build_bar(self) -> QWidget:
@@ -249,10 +307,14 @@ class VideoWindow(QWidget):
         self.btn_rate.clicked.connect(lambda *_: self._rate_menu())
         h.addWidget(self.btn_rate)
 
-        # 取帧放在时间右一边：看完画面、停准了再点，顺手
-        self.btn_grab = self._btn(icons.grab_icon(), T("Grab frame  Ctrl+E"))
-        self.btn_grab.clicked.connect(self.take_frame)
-        h.addWidget(self.btn_grab)
+        # 取帧放在时间右一边：看完画面、停准了再点，顺手。
+        # 没接 on_frame 的窗口（播放器 app）直接不建这个按钮 —— 灰着的按钮
+        # 比没有更让人困惑
+        self.btn_grab = None
+        if self.on_frame is not None:
+            self.btn_grab = self._btn(icons.grab_icon(), T("Grab frame  Ctrl+E"))
+            self.btn_grab.clicked.connect(self.take_frame)
+            h.addWidget(self.btn_grab)
 
         self.btn_vol = self._btn(icons.volume_icon(), T("Mute (M)"))
         self.btn_vol.clicked.connect(self.toggle_mute)
@@ -262,7 +324,7 @@ class VideoWindow(QWidget):
         self.vol.setObjectName("vvol")
         self.vol.setFixedWidth(64)
         self.vol.setRange(0, 100)
-        self.vol.setValue(DEFAULT_VOL)
+        self.vol.setValue(self._volume)
         self.vol.setFocusPolicy(Qt.NoFocus)
         self.vol.valueChanged.connect(self._set_volume)
         h.addWidget(self.vol)
@@ -328,6 +390,7 @@ class VideoWindow(QWidget):
 
     def _load(self, i: int, autoplay: bool = True) -> None:
         if not self.paths:
+            self._show_empty()
             return
         # 先把上一段的进度记下来：这会儿 self.idx 还指着旧片，
         # 等下面改完 idx，存的就是新片的位置了（0）—— 等于白丢
@@ -352,6 +415,7 @@ class VideoWindow(QWidget):
         self.player.setPlaybackRate(self._rate)
         self.btn_prev.setEnabled(self.idx > 0)
         self.btn_next.setEnabled(self.idx < len(self.paths) - 1)
+        self._hide_empty()
         if autoplay:
             self.player.play()
         self._sync_play()
@@ -362,6 +426,9 @@ class VideoWindow(QWidget):
         self._load(self.idx + delta, autoplay=True)
 
     def toggle(self) -> None:
+        if not self.paths:
+            self.open_files()
+            return
         if self._ended:
             # 播完了再点：从头再来
             self._ended = False
@@ -410,48 +477,39 @@ class VideoWindow(QWidget):
             idx=idx, pos=pos / 1000, note=note))
 
     def take_frame(self) -> None:
-        """当前帧 → PNG 存进存档目录 → 打开标注窗口。
-
-        「自动进图库」不用额外做什么：图库扫的就是存档目录，文件一落地，
-        下次刷新就在里面。
-        """
+        """当前帧交给 on_frame 处理（截图工具里 = 存 PNG + 开标注）。"""
+        if self.on_frame is None:
+            self._say(T("This window cannot grab frames"))
+            return
         img = self._current_image()
         if img is None or img.isNull():
             self._say(T("No frame yet — wait until the video plays"))
             return
+        title = ""
+        if self.paths:
+            title = os.path.splitext(os.path.basename(self.paths[self.idx]))[0]
         try:
-            folder = S.ensure_save_dir()
-            title = ""
-            if self.paths:
-                title = os.path.splitext(os.path.basename(self.paths[self.idx]))[0]
-            tpl = S.load().get("filename_template") or naming.DEFAULT_TEMPLATE
-            path = naming.unique_path(folder, tpl, ".png", title=title)
-            if not img.save(path, "PNG"):
-                self._say(T("Save failed: cannot write to the archive folder"))
-                return
+            path = self.on_frame(img, title)
         except Exception as e:
             self._say(T("Frame grab failed: {err}").format(err=e))
             return
+        if not path:
+            self._say(T("Save failed: cannot write to the archive folder"))
+            return
+        self._say(T("Frame grabbed → {name}").format(name=os.path.basename(path)))
 
-        self._say(T("Frame grabbed → {name} (opened for annotation)").format(
-            name=os.path.basename(path)))
-        # 图库页开着的话把新帧带进去 —— 和截图存档走同一套刷新，
-        # 否则用户回到图库看不到刚取的那张，会以为没存住
-        try:
-            from . import plugin
-
-            if plugin._gallery is not None:
-                plugin._gallery.refresh()
-        except Exception:
-            pass
-        try:
-            from .viewer import open_paths
-
-            open_paths([path], self.api, edit=True)
-        except Exception as e:
-            # 图已经存住了，只是标注窗没起来 —— 分开说，别让人以为取帧失败
-            self._say(T("Frame saved, but the annotation window would not "
-                        "open: {err}").format(err=e))
+    def open_files(self) -> None:
+        """选文件打开。播放器 app 的 Ctrl+O 和空窗点击都走这里。"""
+        files, _ = QFileDialog.getOpenFileNames(
+            self, T("Open video"), "", T(VIDEO_FILTER)
+        )
+        good = collect_videos(files)
+        if not good:
+            return
+        if self.paths:
+            self.set_paths(self.paths + good, len(self.paths))
+        else:
+            self.set_paths(good, 0)
 
     def toggle_mute(self) -> None:
         muted = not self.audio.isMuted()
@@ -468,6 +526,9 @@ class VideoWindow(QWidget):
         elif v > 0 and self.audio.isMuted():
             self.audio.setMuted(False)
             self.btn_vol.setIcon(icons.volume_icon("#E6E6F0", False))
+        if v != self._volume:
+            self._volume = v
+            S.update(player_volume=v)
 
     def toggle_full(self) -> None:
         if self.isFullScreen():
@@ -487,7 +548,7 @@ class VideoWindow(QWidget):
         if not self.slider.isSliderDown():
             self.slider.setValue(ms)
         self.lb_time.setText(
-            f"{self._fmt(ms)} / {self._fmt(self.player.duration())}"
+            f"{fmt_time(ms)} / {fmt_time(self.player.duration())}"
         )
 
     def _on_dur(self, ms: int) -> None:
@@ -497,7 +558,7 @@ class VideoWindow(QWidget):
             plan, self._resume_plan = self._resume_plan, 0
             if 0 < plan < ms:
                 self._say(T("Resumed at {pos} · Home to start over").format(
-                    pos=self._fmt(plan)))
+                    pos=fmt_time(plan)))
                 # 续播的片子说明之前看过，别再让「Ctrl+E 取帧」的首次提示
                 # 把这句话顶掉（第一帧一到就会说一次）
                 self._hinted = True
@@ -555,9 +616,10 @@ class VideoWindow(QWidget):
         if not frame.isValid():
             return
         self._fresh = True
+        self._hide_empty()
         if not self._frame_rate:
             self._read_rate()
-        if not self._hinted:
+        if self.on_frame is not None and not self._hinted:
             # 只提示一次：取帧藏在图标里，不说一句没人会去点它。
             # 只提 Ctrl+E 这一条 —— 一次说三条键位等于什么都没说
             self._hinted = True
@@ -605,6 +667,25 @@ class VideoWindow(QWidget):
         self._toast.raise_()
         self._toast_timer.start(SAY_MS)
 
+    def _show_empty(self) -> None:
+        self._empty.setText(
+            T("Drop a video here, or press Ctrl+O to open one")
+        )
+        self._empty.adjustSize()
+        self._place_toast()
+        self._empty.show()
+        self._empty.raise_()
+        self.setWindowTitle(T(CFG.title))
+        self.btn_play.setIcon(icons.play_icon())
+        self.btn_prev.setEnabled(False)
+        self.btn_next.setEnabled(False)
+        self.lb_time.setText("0:00 / 0:00")
+        self.slider.setRange(0, 0)
+
+    def _hide_empty(self) -> None:
+        if self._empty.isVisible():
+            self._empty.hide()
+
     def _place_toast(self) -> None:
         g = self.video.geometry()
         if g.width() < 8 or g.height() < 8:
@@ -613,6 +694,11 @@ class VideoWindow(QWidget):
             g.x() + (g.width() - self._toast.width()) // 2,
             g.y() + max(0, g.height() - self._toast.height() - 28),
         )
+        if self._empty.isVisible():
+            self._empty.move(
+                g.x() + (g.width() - self._empty.width()) // 2,
+                g.y() + (g.height() - self._empty.height()) // 2,
+            )
 
     # ------------------------------------------------------------ 倍速 / 进度
     def _rate_menu(self) -> None:
@@ -632,12 +718,7 @@ class VideoWindow(QWidget):
         self.player.setPlaybackRate(r)
         self.btn_rate.setText(f"{r:g}×")
         # 存进设置：看短剧的人常年 1.5x，下次开窗不该又回到 1.0
-        try:
-            cfg = dict(S.load())
-            cfg["player_rate"] = r
-            S.save(cfg)
-        except Exception:
-            pass
+        S.update(player_rate=r)
         self._say(T("Playback speed {rate}×").format(rate=f"{r:g}"))
 
     def _cycle_rate(self, step: int) -> None:
@@ -691,7 +772,7 @@ class VideoWindow(QWidget):
         self._seeking = True
 
     def _seek_drag(self, v: int) -> None:
-        self.lb_time.setText(f"{self._fmt(v)} / {self._fmt(self.player.duration())}")
+        self.lb_time.setText(f"{fmt_time(v)} / {fmt_time(self.player.duration())}")
 
     def _seek_done(self) -> None:
         self._seeking = False
@@ -708,11 +789,37 @@ class VideoWindow(QWidget):
         self._sync_play()
         self._say(T("From the beginning"))
 
-    @staticmethod
-    def _fmt(ms: int) -> str:
-        from .media import fmt_time
+    # ------------------------------------------------------------ 窗口几何
+    def _restore_geometry(self) -> None:
+        cfg = S.load()
+        w = max(660, int(cfg.get("win_w") or 1000))
+        h = max(380, int(cfg.get("win_h") or 640))
+        self.resize(w, h)
+        x, y = int(cfg.get("win_x")), int(cfg.get("win_y"))
+        if x < 0 or y < 0:
+            return      # 没记过位置：交给 show 时居中
+        if any(s.availableGeometry().contains(QPoint(x, y))
+               for s in QGuiApplication.screens()):
+            self.move(x, y)
+            return
+        # 屏幕换过 / 副屏拔了 → 夹回主屏可见范围
+        g = QGuiApplication.primaryScreen().availableGeometry()
+        self.move(min(max(x, g.left() - 200), g.right() - 240),
+                  min(max(y, g.top()), g.bottom() - 160))
 
-        return fmt_time(ms)
+    def _save_geometry(self) -> None:
+        g = self.geometry()
+        S.update(win_x=g.x(), win_y=g.y(), win_w=g.width(), win_h=g.height())
+
+    def _center_on_screen(self) -> None:
+        """按外框居中（move 摆的是客户区，用客户区算会偏下十几像素）。"""
+        scr = QGuiApplication.screenAt(self.pos()) or QGuiApplication.primaryScreen()
+        if scr is None:
+            return
+        g = scr.availableGeometry()
+        fg = self.frameGeometry()
+        self.move(g.left() + (g.width() - fg.width()) // 2,
+                  g.top() + (g.height() - fg.height()) // 2)
 
     # ------------------------------------------------------------ 输入
     def eventFilter(self, obj, e) -> bool:
@@ -726,6 +833,22 @@ class VideoWindow(QWidget):
                 self._click_timer.start()
                 return True
         return super().eventFilter(obj, e)
+
+    def dragEnterEvent(self, e) -> None:
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e) -> None:
+        paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        good = collect_videos(paths)
+        if not good:
+            self._say(T("No playable video in what you dropped"))
+            return
+        e.acceptProposedAction()
+        if self.paths:
+            self.set_paths(self.paths + good, len(self.paths))
+        else:
+            self.set_paths(good, 0)
 
     def keyPressEvent(self, e) -> None:
         k = e.key()
@@ -749,6 +872,8 @@ class VideoWindow(QWidget):
             self._restart()
         elif k == Qt.Key_E and (e.modifiers() & Qt.ControlModifier):
             self.take_frame()
+        elif k == Qt.Key_O and (e.modifiers() & Qt.ControlModifier):
+            self.open_files()
         elif k == Qt.Key_PageUp:
             self._step(-1)
         elif k == Qt.Key_PageDown:
@@ -770,53 +895,31 @@ class VideoWindow(QWidget):
         self._pos_timer.stop()
         self._save_pos()
         playpos.flush()
+        self._save_geometry()
         # 释放解码器：不 stop 的话后台还在跑，句柄也占着文件
         self.player.stop()
         self.player.setSource(QUrl())
         super().closeEvent(e)
+        if self.quit_on_close:
+            # 播放器 app 只有一个窗口：关掉它就是退出，别留个空进程
+            from PySide6.QtWidgets import QApplication
+
+            app = QApplication.instance()
+            if app is not None:
+                app.quit()
 
     def showEvent(self, e) -> None:
         super().showEvent(e)
+        if not self._centered_once:
+            self._centered_once = True
+            if S.load().get("win_x") < 0:
+                self._center_on_screen()
+                QTimer.singleShot(0, self._center_on_screen)
         # 焦点必须落在窗口上：控制条按钮全是 NoFocus，键盘事件才走到
         # keyPressEvent；不设的话空格、方向键会被系统当成「没处理」
         self.setFocus()
 
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
-        # 提示条是绝对定位的浮层，窗口一缩放就得跟着重新摆
+        # 提示条 / 空窗提示是绝对定位的浮层，窗口一缩放就得跟着重新摆
         self._place_toast()
-
-
-# ---------------------------------------------------------------- 入口
-_WIN = None
-
-
-def _forget(_=None) -> None:
-    global _WIN
-    _WIN = None
-
-
-def open_video(paths, api=None, index: int = 0) -> int:
-    """打开一组本地视频，返回收进来的个数。只认本地文件（网络流不支持）。"""
-    global _WIN
-    good = [os.path.abspath(p) for p in paths if is_video(p) and os.path.isfile(p)]
-    if not good:
-        return 0
-
-    if _WIN is not None:
-        try:
-            _WIN.set_paths(good, index)
-            _WIN.show()
-            _WIN.raise_()
-            _WIN.activateWindow()
-            return len(good)
-        except RuntimeError:
-            _WIN = None
-
-    win = VideoWindow(good, api, index)
-    win.show()
-    win.raise_()
-    win.activateWindow()
-    _WIN = win
-    win.destroyed.connect(_forget)
-    return len(good)

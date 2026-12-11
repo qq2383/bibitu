@@ -36,6 +36,11 @@ class AppConfig:
     close_to_tray: bool = True
     # 要不要建托盘图标
     tray: bool = True
+    # 壳要不要开「顶栏 + 页面 + 状态栏」那个主窗口。
+    # 播放器这类 app 自己开一扇窗，壳的主窗对它全是噪音 —— 更要紧的是：
+    # 壳的主窗即使不显示也在，第二次启动唤起已有实例时会把它弹出来，
+    # 用户看到的就是一个空壳窗口。所以这里直接关掉，不是「启动时不显示」。
+    main_window: bool = True
     # manifest 所在目录（解析 icon 用）
     root: str = ""
     # 读取失败时留一句话给 boot 写日志，不在这里写 —— 此时 paths 还不能用
@@ -47,7 +52,7 @@ class AppConfig:
 
 CFG = AppConfig()
 
-_BOOL_KEYS = ("start_visible", "close_to_tray", "tray")
+_BOOL_KEYS = ("start_visible", "close_to_tray", "tray", "main_window")
 _STR_KEYS = ("app_id", "slug", "name", "title", "version", "icon")
 
 

@@ -6,7 +6,8 @@
   "version": "3.0.0-dev1",
   "icon": "app.ico",
   "plugins": [
-    "capture"
+    "capture",
+    "media"
   ],
   "start_visible": true,
   "close_to_tray": true,

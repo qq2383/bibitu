@@ -23,7 +23,7 @@ import traceback
 
 from . import i18n, settings
 from .config import CFG
-from .api import API_VERSION, BAR, PAGES, ShellAPI
+from .api import API_VERSION, BAR, PAGES, SERVICES, ShellAPI
 from .menus import SETTINGS_MENU, SETTINGS_PANELS, TRAY_MENU
 from .paths import log, plugins_dir
 
@@ -41,6 +41,7 @@ def _purge(plugin: str, shell=None) -> None:
         n += reg.remove_owner(plugin)
     n += BAR.remove_owner(plugin)
     n += PAGES.remove_owner(plugin)
+    n += SERVICES.remove_owner(plugin)
     if shell is not None:
         n += shell.drop_hooks(plugin)
     sys.modules.pop(_mod_name(plugin), None)

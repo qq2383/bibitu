@@ -47,6 +47,10 @@ from core.paths import log
 from . import settings as S
 from .media import VIDEO_EXTS
 
+# media 插件发布的服务名。写死在两处（发布方 / 使用方），所以只放一行常量，
+# 改名字时 grep 得到
+MEDIA_OPEN = "media.open_video"
+
 MAX_ITEMS = 300
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
 EXTS = IMAGE_EXTS + VIDEO_EXTS
@@ -607,11 +611,9 @@ class GalleryPage(QWidget):
         if not p:
             return
         if p.lower().endswith(VIDEO_EXTS):
-            # 同目录的视频一起交给内置播放器，双击哪个就从哪个开始播
-            from .video import open_video
-
+            # 同目录的视频一起交给播放器插件，双击哪个就从哪个开始播
             vids = self._videos() or [p]
-            open_video(vids, self.api, index=_index_of(vids, p))
+            self._play(vids, _index_of(vids, p))
             return
         # 图片进内置标注窗口。整份列表一起交过去，才能在窗口里左右翻
         from .viewer import open_paths
@@ -619,6 +621,21 @@ class GalleryPage(QWidget):
         imgs = self._images()
         if not open_paths(imgs, self.api, index=_index_of(imgs, p)):
             self.api.status(T("Cannot open this image"))
+
+    def _play(self, vids, index: int) -> None:
+        """把视频交给 media 插件。播放器不在（插件被禁）就说人话，别静默。"""
+        opener = self.api.request(MEDIA_OPEN)
+        if opener is None:
+            self.api.status(T("The media plugin is not loaded"))
+            return
+        if not opener(vids, index, self._frame):
+            self.api.status(T("Cannot play this video"))
+
+    def _frame(self, img, title: str) -> str:
+        """播放器按下 Ctrl+E 时回调这里：存 PNG + 开标注窗。"""
+        from .frames import save_frame
+
+        return save_frame(img, title, self.api)
 
     def _open_many(self, paths) -> None:
         """右键「打开」可能一次选中好几个：图片批量进窗口，视频进播放器。"""
@@ -630,9 +647,7 @@ class GalleryPage(QWidget):
             n = open_paths(imgs, self.api, index=0)
             self.api.status(T("Opened {n} images").format(n=n))
         if vids:
-            from .video import open_video
-
-            open_video(vids, self.api, index=0)
+            self._play(vids, 0)
 
     def _menu(self, pos) -> None:
         items = self.list.selectedItems()

@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 """本地视频的播放进度：记住每个片子看到哪，下次打开接着放。
 
-为什么不塞进 capture.json：
+为什么塞进 media 插件自己的目录而不是 capture 那份配置：
     那份配置是「用户设置」，每次改热键 / 主题都要整份重写；播放进度是
     高频变动的运行时数据，混进去会让设置文件每 15 秒被写一次，还有两处
     同时写的风险。单独一个 playpos.json，写坏了最多丢进度，不影响启动。
+    放 media 目录还有个好处：播放器 app 和截图 app 各有各的进度，
+    互不干扰（data/<slug>/media/ 两边分开）。
 
 为什么用路径当键：
     本地视频没有稳定 id（改名 = 换片），相对路径又依赖 cwd。用绝对路径
@@ -19,7 +21,7 @@ import time
 
 MAX_ITEMS = 400          # 再多就只有坏处：查找变慢、文件变大，没人翻这么久以前的片子
 KEEP_DAYS = 120          # 两个月没碰过的记录自动清掉
-SAVE_EVERY_MS = 15000    # 播放中落盘的节流间隔（由 video.py 的定时器控制）
+SAVE_EVERY_MS = 15000    # 播放中落盘的节流间隔（由 player.py 的定时器控制）
 
 # 续播门槛：太靠前（刚开场）或太靠后（已经看完）都不值得跳，
 # 跳了反而让人以为片子放错了
@@ -34,7 +36,7 @@ _dirty = False
 def _file() -> str:
     from core.paths import data_dir
 
-    d = os.path.join(data_dir(), "capture")
+    d = os.path.join(data_dir(), "media")
     os.makedirs(d, exist_ok=True)
     return os.path.join(d, "playpos.json")
 

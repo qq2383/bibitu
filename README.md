@@ -4,13 +4,15 @@ PySide6 模块化重写。`core/` 是共用壳，具体产品只是 **壳 + 一�
 
 | app | 定位 | 插件清单 |
 |---|---|---|
-| `apps/bibitu` | 截屏 / 看图 / 简单播放 | `null`（全装） |
-| `apps/player` | 视频 / 音乐 | `video` + `audio` |
+| `apps/bibitu` | 截屏 / 看图 / 简单播放 | `capture` + `media` |
+| `apps/player` | 独立视频播放器（Bibitu Media） | `media` |
 
 两个 app 的差别**只写在 manifest.json 里**，代码不分支。壳里一旦出现
 `if app_id == "player"` 这类判断，这套就白搭了 —— 加字段，别加分支。
 
-当前阶段：壳 + 插件机制完成；截屏、播放器插件还没写（`plugins/` 下只有示例）。
+当前阶段：壳 + 插件机制完成；`capture`（截图/录屏/图库/标注）与 `media`
+（播放器内核，两个 app 共用）都已入库。播放器 app 目前是「拖入即播」的
+单窗形态，播放列表 / m3u8 还在做（见文末待办）。
 
 ## 跑起来
 
@@ -56,6 +58,16 @@ lang/
   zh_CN.json            简体中文
   _template.json        给外人翻译用的模板，照着复制改名
 plugins/                插件目录（下面每个子目录一个插件）
+  capture/              截屏 / 录屏 / 图库 / 看图标注（bibitu 的主功能）
+    plugin.py           托盘·顶栏·热键·图库页的装配
+    video.py            —（已搬到 media 插件）
+    frames.py           取帧落地：存 PNG → 刷图库 → 开标注窗
+  media/                播放器内核，两个 app 共用
+    plugin.py           发布服务 media.open_video / 播放器 app 自己开窗
+    player.py           PlayerWindow：播放·进度·倍速·逐帧·全屏·取帧（回调注入）
+    playpos.py          播放进度库（data/<slug>/media/playpos.json）
+    settings.py         播放器自己的设置（倍速 / 音量 / 窗口几何）
+    icons.py            播放器按钮图标
   demo/                 示例插件：四个注册点各用一次，可以照抄
     plugin.py
     lang/zh_CN.json     插件自己的词条，只写它自己那几条
@@ -78,6 +90,7 @@ assets/
 | `icon` | 相对 manifest 所在目录的图标 | 内置 `assets/bibitu.ico` |
 | `plugins` | 白名单；`null` = 装全部；`[]` = 一个不装 | `null` |
 | `start_visible` | 启动是否显示主窗（热键驱动的 app 可关） | `true` |
+| `main_window` | 壳要不要建「顶栏 + 页面 + 状态栏」那个主窗。`false` = 界面全归插件（播放器），第二次启动唤起也只会抬插件的窗 | `true` |
 | `close_to_tray` | 关窗 = 收托盘（`true`）/ 真退出（`false`） | `true` |
 | `tray` | 要不要显示托盘图标 | `true` |
 
@@ -230,24 +243,31 @@ api.refresh()                      注册完想让界面立刻跟新时调
   双击图片进内置标注窗口（就是顶栏「打开」那个窗口，能接着标注/复制/另存），
   双击视频进**内置播放器**（同目录的视频一起排上，`‹ ›` 翻）；
   右键「标注」直接进编辑态，也能定位/复制路径/删到回收站，多选「打开」批量进窗口
-- **内置视频播放**（`video.py`，只播本地文件）：打开即播，底部一条控制条 ——
+- **内置视频播放**（`plugins/media/player.py`，两个 app 共用一份）：打开即播，
+  底部一条控制条 ——
   上一集 / 退一帧 / 播放暂停 / 进一帧 / 下一集 / 进度（可拖）/ `0:12 / 1:30` /
   倍速 / 取帧 / 静音 + 音量 / 全屏。
   键盘：`Space` 播放暂停、`← →` ±5 秒、`[ ]` 倍速减/加档、`Home` 回到开头、
-  `Ctrl+E` 取帧、`↑ ↓` 音量、`M` 静音、`F` 全屏、`Esc` 退全屏、`PageUp/PageDown` 换片。
+  `Ctrl+E` 取帧、`Ctrl+O` 打开文件、`↑ ↓` 音量、`M` 静音、`F` 全屏、`Esc` 退全屏、
+  `PageUp/PageDown` 换片。
   画面上**单击**暂停（延迟 220ms 判断，不会和双击抢）、**双击**全屏。
   **倍速**：底栏那颗文字按钮（`0.5×`～`3×` 八档），点开菜单选，当前档打勾；
-  选完写进 `capture.json` 的 `player_rate`，下次开窗还是这个速度。
-  **进度记忆**（`playpos.py`）：关窗、切集、播放中每 15 秒各落一次盘，下次双击
+  选完写进 `media.json` 的 `player_rate`，下次开窗还是这个速度（音量、窗口位置
+  大小也一起记）。**音量**拖到 0 自动静音，拉回来还原，下次开窗沿用。
+  **进度记忆**（`playpos.py`）：关窗、切集、播放中每 15 秒各落一次盘，下次打开
   同一个文件接着放，浮一句「已从 0:24 继续 · 按 Home 从头」。只看了一半才算 ——
   剩不到 25 秒当看完，下次从头；40 秒以下的短片不记。`Home` 是明确要重看，
-  顺手把记录清掉。记录单独存 `data/<slug>/capture/playpos.json`，不混进设置。
-  **取帧**（`Ctrl+E` / 底栏相机键）：当前画面存成 PNG 落进存档目录（走同一套
-  文件名模板），顺手打开标注窗口，画面下沿浮一句「已取帧 → 文件名」。逐帧按
-  元数据里的帧率走（读不到按 30fps 估），点完报「第 N 帧 · 几秒」，方便先把
-  画面停准再取。取到的新图会让图库跟着刷新，不用手动再点一次。
+  顺手把记录清掉。记录单独存 `data/<slug>/media/playpos.json`，不混进设置。
+  **取帧**（`Ctrl+E` / 底栏相机键）：只有接了 `on_frame` 回调的窗口才有 ——
+  截图工具里 = 存 PNG 进存档目录并打开标注窗（`capture/frames.py`）；
+  播放器 app 里不建这个按钮，媒体播放器不该挂标注入口。
+  逐帧按元数据里的帧率走（读不到按 30fps 估），点完报「第 N 帧 · 几秒」。
   播完按钮变「再看一遍」，点一下从头来，同时清掉进度记录。切集 / 关窗都会
   `stop` 并释放 source，不占着文件和解码器
+- **播放器 app（Bibitu Media）**：`run.bat player`，manifest 里 `start_visible=false`，
+  插件自己开一扇窗；空窗会提示「把视频拖进来，或按 Ctrl+O 打开一个」。
+  拖文件 / 整个文件夹进来都行（文件夹递归取可播文件），现在还是单窗形态，
+  播放列表与 m3u8 未做
 - **左栏自定义文件夹**：`+ 添加文件夹` 加进来的目录写进 `capture.json` 的
   `gallery_dirs`，下次打开还在；右键那一行能「从左栏移除」（当前正停在里面就退回存档目录）。
   固定项（存档/桌面/下载/图片文件夹）没有删除菜单
@@ -282,20 +302,37 @@ api.refresh()                      注册完想让界面立刻跟新时调
 | `record.py` | App 里 6 个方法 | 新写：把录制流程串成对象（框选→确认条→录→停） |
 | `viewer.py` | viewer_demo.py 26KB 抽骨架 | 看图 / 标注窗：默认编辑态、滚轮缩放、拖图、左右旋转、同目录翻页 |
 | `gallery_page.py` | — | 新写：缩略图墙（老 gallery.py 56KB 绑着 viewer/播放器，没搬） |
-| `video.py` | video_player.py 2130 行 | 新写**精简版**：本地播放 / 进度 / 倍速 / 音量 / 全屏 / 切集，不带网络流那套 |
-| `media.py` | media.py 152 行 | 只留扩展名判定 + `fmt_time`，图库和播放器共用一份 |
-| `playpos.py` | — | 新写：播放进度（`playpos.json`），单独存不混进设置 |
-| `prefs.py` | — | 新写：截图设置 |
+| `frames.py` | — | 新写：取帧落地（存 PNG → 刷图库 → 开标注窗），从旧 video.py 里抽出来 |
+| `media.py` | media.py 152 行 | 只剩转发层，判定逻辑已搬到 `core/mediafile.py` |
 
-**配置落点**：`data/<slug>/capture/capture.json`（和壳的 `settings.json` 分手，两个 app 各存各的）
+**media 插件**（两个 app 共用，2026-12 从 capture/video.py 抽出来）：
+
+| 文件 | 来源 | 改了什么 |
+|---|---|---|
+| `player.py` | capture/video.py 822 行 | 砍掉 capture 依赖：取帧改成 `on_frame(img, title)` 回调注入；无回调时不建取帧按钮；加空窗提示、拖放、Ctrl+O、窗口几何记忆；倍速/音量存 `media.json` |
+| `playpos.py` | capture/playpos.py | 目录改 `data/<slug>/media/`，跟 app 走 |
+| `settings.py` | — | 新写：`media.json`（倍速 / 音量 / 窗口几何），不做热键那套 |
+| `icons.py` | capture/icons.py 播放器段 | 原样复制 8 个绘图函数（插件间不许 import，复制比共享现实） |
+
+插件间调用走 `api.publish` / `api.request`（`core/api.py` 的 `SERVICES`）——
+插件是动态加载的，`import` 兄弟插件会拿到第二份实例，图标/缓存/单例全分叉。
+
+**配置落点**：`data/<slug>/capture/capture.json`（截图设置）、
+`data/<slug>/media/media.json`（播放器设置）、`data/<slug>/media/playpos.json`（进度）。
 
 热键为什么是 Win32 `RegisterHotKey` 而不是 `QShortcut`：截图必须在别的程序在前台时响应，
 QShortcut 出了本窗口就失效。注册失败（被输入法/别的软件占）要说人话，不能静默。
 
 ## 还没接（下一步）
 
-- **video 插件**：本地文件已经能播（`video.py`），网络流（m3u8 / 直链）以后再说 ——
-  那要另配中转和分片缓存，是另一件事
+- **m3u8 / 网络流**：Qt 的 FFmpeg 后端实测能播 HLS（本地 file://、http VOD、
+  多码率 master 都验过，duration 和 seek 正常；无 ENDLIST 的直播流
+  `duration=0 / seekable=false`，复用现有直播分支即可）。缺的是**防盗链**：
+  QMediaPlayer 没法给请求加 Referer/UA，要另起 127.0.0.1 中转。
+  `bibitu_old/stream.py`（1149 行，纯标准库）已经把这块写通了 ——
+  带分片缓存、预读、AES key 改写、Range 透传，S4 直接搬进来改名 `hls.py`，
+  不要重写
+- **播放器 app 的播放列表**：左侧文件列表、自然排序、拖文件夹批量、连播、列表持久化
 - 图库里视频抽首帧（老 gallery.py 用 FFmpeg，一屏几十个视频会让打开慢好几秒，先不做）
 - 截图插件的图库还没有相册分组、拖拽排序、批量重命名
 - **audio 插件**：播放列表 + `mutagen` 读 ID3（Qt 的元数据支持太窄）

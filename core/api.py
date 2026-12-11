@@ -12,6 +12,11 @@
     api.bar              顶栏按钮          → BAR
     api.pages            主界面内容页      → PAGES
 
+还有一个**不是界面注册点**的东西：`api.publish / api.request` 服务表。
+插件之间禁止互相 import —— 插件是按 `bibitu_plugin_<名>` 动态加载的，
+`import media` 会拿到第二份模块实例（图标、缓存、单例全分叉），
+出问题时看堆栈都看不出是两个对象。要走服务表。
+
 另外给了状态栏、日志、主题/语言变化的回调，以及当前配色 —— 插件图标
 必须能跟着主题换色，否则切到浅色主题白图标直接看不见。
 
@@ -164,6 +169,47 @@ BAR = BarRegistry()
 PAGES = PageRegistry()
 
 
+# ------------------------------------------------------------------ 插件间服务
+class ServiceRegistry:
+    """插件之间唯一的调用通道。
+
+    键是点分名字（`media.open_video`），值是任意对象（一般是函数或小对象）。
+    带 owner，卸插件时整批撤 —— 否则 A 插件卸了，B 插件手里还攥着 A 的函数，
+    一调就是 ImportError / RuntimeError。
+    """
+
+    def __init__(self) -> None:
+        self._items: dict[str, tuple[str, Any]] = {}
+
+    def put(self, name: str, obj: Any, owner: str = "") -> str:
+        self._items[str(name)] = (owner, obj)
+        return str(name)
+
+    def get(self, name: str, default: Any = None) -> Any:
+        hit = self._items.get(str(name))
+        return default if hit is None else hit[1]
+
+    def has(self, name: str) -> bool:
+        return str(name) in self._items
+
+    def remove(self, name: str) -> bool:
+        return self._items.pop(str(name), None) is not None
+
+    def remove_owner(self, owner: str) -> int:
+        if not owner:
+            return 0
+        hit = [k for k, (o, _v) in self._items.items() if o == owner]
+        for k in hit:
+            del self._items[k]
+        return len(hit)
+
+    def names(self) -> list[str]:
+        return sorted(self._items)
+
+
+SERVICES = ServiceRegistry()
+
+
 # ------------------------------------------------------------------ 带 owner 的包装
 class _BoundMenu:
     """把 Registry 包一层，注册时自动带上 owner。"""
@@ -267,6 +313,17 @@ class ShellAPI:
     def on_language_changed(self, cb: Callable[[str], None]) -> None:
         self._shell.language_hooks.append((self.owner, cb))
 
+    def on_second_launch(self, cb: Callable[[], None]) -> None:
+        """用户又点了一次程序图标（单实例唤起）时调 cb。
+
+        `main_window=false` 的 app（播放器）必须接这个：壳没有主窗口可以抬，
+        唤起事件本身有意义 —— 把插件自己那扇窗提到前面。
+        """
+        try:
+            self._shell.instance.activated.connect(cb)
+        except Exception as e:
+            log(f"接二次唤起失败: {e}")
+
     def off_theme_changed(self, cb: Callable) -> None:
         """动态创建的页面销毁前记得撤掉回调，别留悬挂引用。
 
@@ -280,6 +337,19 @@ class ShellAPI:
         self._shell.language_hooks[:] = [
             (o, c) for (o, c) in self._shell.language_hooks if c is not cb
         ]
+
+    # ---- 插件间服务
+    def publish(self, name: str, obj: Any) -> str:
+        """把一个能力挂到服务表上，别的插件用 api.request 取。
+
+        只该发布「别处真的要用」的东西（比如播放器的开窗函数），
+        不要把插件内部对象整个抛出去 —— 服务表的键就是两边约定的接口面。
+        """
+        return SERVICES.put(name, obj, self.owner)
+
+    def request(self, name: str, default: Any = None) -> Any:
+        """取别的插件发布的服务。没发布就返回 default（调用方自己决定报不报错）。"""
+        return SERVICES.get(name, default)
 
     # ---- 手动触发一次刷新（注册完想让 UI 立刻出现时用）
     def refresh(self) -> None:

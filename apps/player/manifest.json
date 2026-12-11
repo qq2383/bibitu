@@ -1,12 +1,13 @@
 {
-  "app_id": "Bibitu.Player.v1",
+  "app_id": "Bibitu.Media.v1",
   "slug": "player",
-  "name": "Bibitu Player",
-  "title": "Bibitu Player",
+  "name": "Bibitu Media",
+  "title": "Bibitu Media",
   "version": "0.1.0-dev1",
   "icon": "app.ico",
-  "plugins": ["video", "audio"],
-  "start_visible": true,
+  "plugins": ["media"],
+  "start_visible": false,
+  "main_window": false,
   "close_to_tray": false,
   "tray": false
 }

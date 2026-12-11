@@ -63,8 +63,10 @@ class Application:
         if CFG.load_error:
             log(CFG.load_error)
         self.load_plugins()
-        if CFG.start_visible:
+        if CFG.start_visible and CFG.main_window:
             self.show_main()
+        elif not CFG.main_window:
+            log("manifest 说这个 app 不用壳的主窗口（插件自己开窗）")
         else:
             log("manifest 要求启动不进主窗口（热键/托盘驱动型 app）")
         if CFG.tray:
@@ -89,6 +91,11 @@ class Application:
         self.window.sync_pages()
 
     def show_main(self) -> None:
+        # main_window=false 的 app（播放器）：壳没有自己的界面，
+        # 第二次启动唤起到这里就该让插件把它那扇窗提起来 —— 由插件接
+        # api.on_second_launch 处理，这里不能把空壳窗口弹出来
+        if not CFG.main_window:
+            return
         self.window.show_main()
 
     def settings(self) -> None:

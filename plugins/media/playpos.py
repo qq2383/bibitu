@@ -118,6 +118,18 @@ def put(path: str, pos_ms: int, dur_ms: int) -> None:
             items.pop(kk, None)
 
 
+def rename(old: str, new: str) -> None:
+    """条目地址变了：把进度换个键，别让「刚看到 42 分钟」白丢。"""
+    global _dirty
+    if not old or not new or old == new:
+        return
+    items = _load()
+    rec = items.pop(_key(old), None)
+    if rec is not None:
+        items[_key(new)] = rec
+        _dirty = True
+
+
 def drop(path: str) -> None:
     """看完了 / 用户要求从头：把记录清掉，下次不跳。"""
     global _dirty

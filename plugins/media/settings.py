@@ -30,6 +30,21 @@ DEFAULTS = {
     # 播放器 app 的左侧列表展开着没有。收起状态也要记住：
     # 有人只想看画面，不希望每次开窗都先看见一列片名
     "panel_open": True,
+    # 左侧两级列表各自的折叠状态。「最近播放」常常就那两三部轮流看，
+    # 一直占着上半屏；收起来只留一行组头，把位置让给当前列表
+    "recent_open": True,
+    "list_open": True,
+    # 「媒体库」这一整层（一级组头）的折叠状态。三级结构里它是分类的父级，
+    # 收起来就只留「媒体库 N」一行，最近播放腾出位置
+    "lib_open": True,
+    # 分类（动作 / 爱情 …）的折叠状态：收起的分类名放这里。分类是用户
+    # 自己建的，有几个不定，所以只能存「收起了哪些」，不能给每个分类一个开关
+    "closed_cats": [],
+    # 网络 m3u8 默认先起本地中转（hls.py）。开它不是为防盗链，是为了
+    # 落盘缓存 + 多线程预读：Qt 自己取 HLS 是单连接顺序取片，站点按连接
+    # 限速时吃不满带宽；走中转以后进度条上还会多一条「已缓存」灰带。
+    # 关掉 = 直连优先（失败才中转），排查「卡是不是中转造成的」时用
+    "hls_cache": True,
     # 防盗链中转（hls.py）：直连被拒（403/坏播放列表）时自动改走本地中转。
     # 关掉就只认直连，失败就报错 —— 排查「到底是谁的问题」时有用
     "hls_auto": True,
@@ -75,10 +90,19 @@ def _coerce(key: str, val):
             return int(val)
         except Exception:
             return dflt
-    if key == "panel_open":
+    if key in ("panel_open", "recent_open", "list_open", "lib_open"):
         return bool(val)
-    if key == "hls_auto":
+    if key in ("hls_auto", "hls_cache"):
         return bool(val)
+    if key == "closed_cats":
+        if not isinstance(val, list):
+            return list(dflt)
+        out: list[str] = []
+        for c in val:
+            c = str(c).strip() if isinstance(c, str) else ""
+            if c and c not in out:
+                out.append(c[:40])
+        return out
     if key in ("hls_referer", "hls_ua", "hls_cookie"):
         # 头字段长度给个上限：这几条会原样拼进请求头，粘一整篇 HTML 进来
         # 会让 urllib 直接抛 ValueError

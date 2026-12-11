@@ -43,6 +43,16 @@ def is_video(path: str) -> bool:
     return ext(path) in VIDEO_EXTS
 
 
+def is_hls(path: str) -> bool:
+    """是不是一条网络上的 HLS 播放清单（本地 .m3u8 文件不算）。
+
+    只在「要不要起本地中转」这个判断上用：本地切片目录没必要绕一圈，
+    网络上的才需要缓存和预读。无后缀的播放列表（`/play?id=...`）这里判不出来，
+    交给「直连失败后自动中转」兜底。
+    """
+    return is_url(path) and ext(path) in HLS_EXTS
+
+
 def is_image(path: str) -> bool:
     return ext(path) in IMAGE_EXTS
 

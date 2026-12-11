@@ -19,6 +19,26 @@ from dataclasses import dataclass
 FONT = "'Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI'"
 
 
+def _rgb(s: str) -> tuple[int, int, int]:
+    s = s.strip().lstrip("#")
+    if len(s) == 3:
+        s = "".join(ch * 2 for ch in s)
+    return int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
+
+
+def mix(a: str, b: str, t: float) -> str:
+    """把颜色 a 往 b 混 t（0 = 全 a，1 = 全 b），返回 #RRGGBB。
+
+    进度条那三段（底槽 / 已缓存 / 已播）不能各挑一个现成字段凑：p.line
+    当底槽放到 p.panel 上只差 3% 亮度，肉眼等于没画。按比例从 panel 往
+    text 混，四套主题都自动有层次，换主题不用再加字段。
+    """
+    t = 0.0 if t < 0 else (1.0 if t > 1 else t)
+    ca, cb = _rgb(a), _rgb(b)
+    out = [int(round(ca[i] + (cb[i] - ca[i]) * t)) for i in range(3)]
+    return "#%02X%02X%02X" % (out[0], out[1], out[2])
+
+
 @dataclass(frozen=True)
 class Palette:
     name: str            # 中文显示名，走 i18n 时用 T(name)

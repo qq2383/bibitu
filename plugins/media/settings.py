@@ -30,6 +30,14 @@ DEFAULTS = {
     # 播放器 app 的左侧列表展开着没有。收起状态也要记住：
     # 有人只想看画面，不希望每次开窗都先看见一列片名
     "panel_open": True,
+    # 防盗链中转（hls.py）：直连被拒（403/坏播放列表）时自动改走本地中转。
+    # 关掉就只认直连，失败就报错 —— 排查「到底是谁的问题」时有用
+    "hls_auto": True,
+    # 下面三条留空 = 用默认：Referer 取源站 origin、UA 用内置浏览器串、
+    # 不带 Cookie。需要登录态的站才填 Cookie
+    "hls_referer": "",
+    "hls_ua": "",
+    "hls_cookie": "",
 }
 
 _cache: dict | None = None
@@ -69,6 +77,12 @@ def _coerce(key: str, val):
             return dflt
     if key == "panel_open":
         return bool(val)
+    if key == "hls_auto":
+        return bool(val)
+    if key in ("hls_referer", "hls_ua", "hls_cookie"):
+        # 头字段长度给个上限：这几条会原样拼进请求头，粘一整篇 HTML 进来
+        # 会让 urllib 直接抛 ValueError
+        return str(val if val is not None else "").strip()[:1024]
     return dflt
 
 

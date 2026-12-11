@@ -12,7 +12,7 @@ PySide6 模块化重写。`core/` 是共用壳，具体产品只是 **壳 + 一�
 
 当前阶段：壳 + 插件机制完成；`capture`（截图/录屏/图库/标注）与 `media`
 （播放器内核，两个 app 共用）都已入库。播放器 app 有左侧列表、连播、列表
-持久化，m3u8 能直连播；防盗链中转（`hls.py`）还在做（见文末待办）。
+持久化，m3u8 直连 + 防盗链中转都能播。字幕 / 音轨切换还没做（见文末待办）。
 
 ## 跑起来
 
@@ -67,6 +67,7 @@ plugins/                插件目录（下面每个子目录一个插件）
     player.py           PlayerWindow：播放·进度·倍速·逐帧·全屏·取帧（回调注入）
     playlist.py         左侧列表控件：自然排序 / 双击切换 / 时长探测
     plist.py            上次的播放列表（data/<slug>/media/plist.json）
+    hls.py              防盗链中转（从 bibitu_old/stream.py 搬来，分片缓存 + 预读）
     playpos.py          播放进度库（data/<slug>/media/playpos.json）
     settings.py         播放器自己的设置（倍速 / 音量 / 窗口几何）
     icons.py            播放器按钮图标
@@ -286,6 +287,14 @@ api.refresh()                      注册完想让界面立刻跟新时调
     图库双击都能用。**直播流**（没有 ENDLIST、`duration=0`）没有进度条、
     不能拖也不能逐帧，进度库直接拒记 —— 这些都走现有的直播分支，
     没有额外开关
+  - **防盗链中转**（`hls.py`）：直连被拒（403 / 上游回一段 HTML）时自动起一个
+    `127.0.0.1:随机端口` 的中转再播一次，Referer 默认取源站 origin、UA 用浏览器串，
+    浮一句「直连被拒 · 正在改走本地中转重试」。中转会把 m3u8 里每条 URI
+    （分片 / 子列表 / AES key / init 段）改写成中转地址，Range 与 206 透传，
+    所以 mp4 直链也照样能拖。读过的分片落 `%LOCALAPPDATA%\Bibitu\stream\`
+    （2GB 上限、按最久没读的删），VOD 还会多线程预读 —— 拖回看过的地方不用重下。
+    `media.json` 里 `hls_auto=false` 可关掉（排查「到底谁的问题」时用），
+    `hls_referer` / `hls_ua` / `hls_cookie` 可覆盖默认头（要登录态才填 Cookie）
 - **左栏自定义文件夹**：`+ 添加文件夹` 加进来的目录写进 `capture.json` 的
   `gallery_dirs`，下次打开还在；右键那一行能「从左栏移除」（当前正停在里面就退回存档目录）。
   固定项（存档/桌面/下载/图片文件夹）没有删除菜单
@@ -335,7 +344,8 @@ api.refresh()                      注册完想让界面立刻跟新时调
 | `player.py` | capture/video.py 822 行 | 砍掉 capture 依赖：取帧改成 `on_frame(img, title)` 回调注入；无回调时不建取帧按钮；加空窗提示、拖放、Ctrl+O、窗口几何记忆；倍速/音量存 `media.json` |
 | `playlist.py` | — | 新写：左侧列表 + 自然排序 + 时长探测队列 + 右键菜单 |
 | `plist.py` | — | 新写：上次的列表 / 停在哪集 / 播放模式（`plist.json`） |
-| `playpos.py` | capture/playpos.py | 目录改 `data/<slug>/media/`，跟 app 走 |
+| `hls.py` | bibitu_old/stream.py 1149 行 | **整份搬过来**，只加可选的 `ua` / `cookie` 参数、改抬头；分片缓存、预读、AES key 改写、Range 透传都是老的现成实现 |
+| `playpos.py` | capture/playpos.py | 目录改 `data/<slug>/media/`，跟 app 走；键支持 URL |
 | `settings.py` | — | 新写：`media.json`（倍速 / 音量 / 窗口几何 / 列表收起状态），不做热键那套 |
 | `icons.py` | capture/icons.py 播放器段 | 原样复制 8 个绘图函数 + 补一个列表图标（插件间不许 import，复制比共享现实） |
 
@@ -343,22 +353,24 @@ api.refresh()                      注册完想让界面立刻跟新时调
 插件是动态加载的，`import` 兄弟插件会拿到第二份实例，图标/缓存/单例全分叉。
 
 **配置落点**：`data/<slug>/capture/capture.json`（截图设置）、
-`data/<slug>/media/media.json`（播放器设置）、`data/<slug>/media/playpos.json`（进度）、
-`data/<slug>/media/plist.json`（上次的播放列表）。
+`data/<slug>/media/media.json`（播放器设置，含 `hls_*` 三条请求头）、
+`data/<slug>/media/playpos.json`（进度）、`data/<slug>/media/plist.json`（上次的列表）。
+分片缓存不在项目目录里：`%LOCALAPPDATA%\Bibitu\stream\`（2GB 上限，
+别放进 TEMP —— 磁盘清理会把它整份清掉）。
 
 热键为什么是 Win32 `RegisterHotKey` 而不是 `QShortcut`：截图必须在别的程序在前台时响应，
 QShortcut 出了本窗口就失效。注册失败（被输入法/别的软件占）要说人话，不能静默。
 
 ## 还没接（下一步）
 
-- **m3u8 防盗链（S4）**：直连已经能用（本地 file://、http VOD、多码率 master
-  都验过；无 ENDLIST 的直播流 `duration=0 / seekable=false` 走直播分支）。
-  缺的是**防盗链**：QMediaPlayer 没法给请求加 Referer/UA，直连要 403 的站播不了。
-  解法是 127.0.0.1 上起一个本地中转，播放器只跟中转说话。
-  `bibitu_old/stream.py`（1149 行，纯标准库）已经把这块写通了 ——
-  带分片缓存、预读、AES key 改写、Range 透传，S4 直接搬进来改名 `hls.py`，
-  不要重写
+- **字幕 / 音轨**：外挂 srt/vtt 自动同名加载、时间轴偏移、多音轨切换都还没做。
+  QMediaPlayer 的轨道接口很窄（`setActiveAudioTrack` 之类），要先确认 FFmpeg
+  后端认不认，再决定是自己叠字幕还是交给 QML 那套
+- **DRM / 加密 m3u8**：Widevine / PlayReady 不行；AES-128 的 key 地址中转已经
+  会改写（`EXT-X-KEY:URI=`），但还没拿真实加密源验过
 - 列表还缺：拖拽排序、按文件夹分组、把列表存成 m3u 文件、拖 URL 进窗口
+- 中转的 `hls_referer` / `hls_ua` / `hls_cookie` 目前只能改 `media.json`，
+  还没有设置页（media 插件还没注册设置面板）
 - 图库里视频抽首帧（老 gallery.py 用 FFmpeg，一屏几十个视频会让打开慢好几秒，先不做）
 - 截图插件的图库还没有相册分组、拖拽排序、批量重命名
 - **audio 插件**：播放列表 + `mutagen` 读 ID3（Qt 的元数据支持太窄）

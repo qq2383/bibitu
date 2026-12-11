@@ -47,5 +47,7 @@
   "Open URL": "打开链接",
   "Open URL…": "打开链接…",
   "Video or m3u8 address:": "视频或 m3u8 地址：",
-  "That is neither a link nor a playable video file": "这既不是链接，也不是能播的视频文件"
+  "That is neither a link nor a playable video file": "这既不是链接，也不是能播的视频文件",
+  "Direct play was refused · retrying via the local relay": "直连被拒 · 正在改走本地中转重试",
+  "Direct play was refused and the local relay could not start": "直连被拒，本地中转也没起来（端口占用？看日志）"
 }

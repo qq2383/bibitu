@@ -56,6 +56,7 @@ from PySide6.QtWidgets import (
 from core.config import CFG
 from core.i18n import T
 from core.mediafile import display_name, fmt_time, is_url, is_video
+from core.paths import log
 
 from . import icons
 from . import playpos
@@ -169,6 +170,9 @@ class PlayerWindow(QWidget):
         self._resume_plan = 0
         self._resume_try = 0        # 正在追的目标；落地后清 0
         self._resume_left = 0       # 还能追几次，别无限重发
+        # 防盗链中转：直连被拒时起一个 127.0.0.1 的小代理再试一次
+        self._proxy = None
+        self._proxy_tried = False   # 这个源已经试过中转了，别再试第二回
         cfg = S.load()
         try:
             self._rate = float(cfg.get("player_rate") or 1.0)
@@ -534,6 +538,9 @@ class PlayerWindow(QWidget):
         # 等下面改完 idx，存的就是新片的位置了（0）—— 等于白丢
         if save_prev:
             self._save_pos()
+        # 换片就收掉上一条流的中转：它绑着一个端口、还挂着预读线程
+        self._proxy_stop()
+        self._proxy_tried = False
         self.idx = max(0, min(i, len(self.paths) - 1))
         p = self.paths[self.idx]
         self._ended = False
@@ -688,6 +695,8 @@ class PlayerWindow(QWidget):
         self._save_pos()
         self.player.stop()
         self.player.setSource(QUrl())
+        self._proxy_stop()
+        self._proxy_tried = False
         self.paths = []
         self.idx = 0
         self._restored = False
@@ -905,13 +914,69 @@ class PlayerWindow(QWidget):
             self._ended = True
             self._sync_play()
         elif status == QMediaPlayer.InvalidMedia:
+            # 网络源最常见的失败就是这个：403 或收到一段 HTML。先试中转
+            if self._maybe_proxy_retry():
+                return
             self.setWindowTitle(T("Cannot play this video"))
 
     def _on_error(self, err, msg: str) -> None:
         if err == QMediaPlayer.NoError:
             return
+        if self._maybe_proxy_retry():
+            return
         # 只改标题：错误串是解码器原文（长英文），塞进时间标签会把控制条撑变形
         self.setWindowTitle(T("Cannot play this video"))
+
+    # ------------------------------------------------------------ 网络流转中
+    def _proxy_start(self, url: str) -> str:
+        """起一个只服务这条流的本地中转，返回 base 地址（失败空串）。"""
+        from . import hls
+
+        cfg = S.load()
+        px = hls.StreamProxy()
+        base = px.start(
+            url,
+            referer=str(cfg.get("hls_referer") or ""),
+            ua=str(cfg.get("hls_ua") or ""),
+            cookie=str(cfg.get("hls_cookie") or ""),
+            on_log=lambda m: log(f"[media:hls] {m}"),
+        )
+        if not base:
+            log(f"[media:hls] 起不来: {px.error}")
+            return ""
+        self._proxy = px
+        return base
+
+    def _proxy_stop(self) -> None:
+        px, self._proxy = self._proxy, None
+        if px is not None:
+            try:
+                px.stop()
+            except Exception:
+                pass
+
+    def _maybe_proxy_retry(self) -> bool:
+        """直连播不了时改走本地中转。True = 已经重试，调用方别再报错。
+
+        只对 http(s)/rtsp 的源、只试一次（中转再失败就是源真的没了）。
+        Referer 默认取源站 origin —— 这一条能救掉大半「403 播不了」。
+        """
+        if self._proxy is not None or self._proxy_tried:
+            return False
+        if not self.paths or not bool(S.load().get("hls_auto", True)):
+            return False
+        p = self.paths[self.idx]
+        if not is_url(p):
+            return False
+        self._proxy_tried = True
+        if not self._proxy_start(p):
+            self._say(T("Direct play was refused and the local relay could not start"))
+            return False
+        self._say(T("Direct play was refused · retrying via the local relay"))
+        self.player.setSource(QUrl(self._proxy.wrap(p)))
+        self.player.setPlaybackRate(self._rate)
+        self.player.play()
+        return True
 
     def _on_frame(self, frame) -> None:
         """sink 每次出帧都经过这里。帧本体不用存 —— 取帧时向 sink 现要。"""
@@ -1213,6 +1278,7 @@ class PlayerWindow(QWidget):
         self._save_list()
         if self.panel is not None:
             self.panel.shutdown()
+        self._proxy_stop()
         # 释放解码器：不 stop 的话后台还在跑，句柄也占着文件
         self.player.stop()
         self.player.setSource(QUrl())

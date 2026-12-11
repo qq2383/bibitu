@@ -78,6 +78,9 @@ DEFAULTS = {
     # 真要启用时，调用方必须自己负责密钥存放与隐私告知。
     "ai_endpoint": "",
     "ai_key": "",
+    # 播放倍速。跨会话记住：看短剧 / 教程的人习惯常年 1.5x，
+    # 每次开窗回到 1.0 等于每次都要重设一遍。档位清单在 video.RATES
+    "player_rate": 1.0,
     # 播放记录：最近播过的流 + 看到第几秒。每条
     #   {"u": 地址, "r": Referer, "t": 秒, "d": 总长秒, "at": 写入时刻}
     # 进度和地址放一张表，不另开一条 —— 「最近播过」和「上次看到哪」
@@ -213,6 +216,16 @@ def _coerce(key, val):
     if key in ("ai_endpoint", "ai_key"):
         # 预留字段：坏值一律回落空串，绝不能因为一个预留配置项让程序起不来
         return val.strip() if isinstance(val, str) else dflt
+    if key == "player_rate":
+        # 只做范围兜底：具体档位（0.5/0.75/1/1.25/1.5/2…）由 video.RATES 决定，
+        # 这里不认识档位清单，免得两边各写一份、改一处漏一处
+        try:
+            v = float(val)
+        except Exception:
+            return dflt
+        if not (0.25 <= v <= 4.0):
+            return dflt
+        return round(v, 2)
     if key == "url_history":
         # 手改坏了就当空的：历史只是方便，不是数据
         if not isinstance(val, list):

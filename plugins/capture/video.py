@@ -8,6 +8,8 @@
 
     Space / 点画面        播放、暂停
     ← →                  后退、前进 5 秒
+    [ ]                   倍速 减 / 加一档
+    Home                 回到开头（同时清掉「上次看到哪」）
     Ctrl+E               取这一帧：存成 PNG 进存档目录，顺手打开标注
     ↑ ↓                  音量 ±5
     M                    静音
@@ -15,6 +17,9 @@
     Esc                  退出全屏；不在全屏就关窗
     ‹ ›                  同目录上一个 / 下一个视频
     ◀| |▶ 底栏按钮        逐帧挪一格（取帧前用它对准画面）
+
+进度会记：关窗、切集、播放中每 15 秒各落一次盘（playpos.py），下次双击
+同一个文件接着放；已经看到末尾的（剩不到 25 秒）当成看完，下次从头。
 
 只播本地文件：m3u8 那种网络流要另配中转和缓存，跟「简单视频播放」是两件事，
 不做半成品。
@@ -24,12 +29,12 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QGuiApplication, QPalette
 from PySide6.QtMultimedia import QAudioOutput, QMediaMetaData, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
-    QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QMenu, QPushButton, QSlider, QVBoxLayout, QWidget,
 )
 
 from core.config import CFG
@@ -37,6 +42,7 @@ from core.i18n import T
 
 from . import icons
 from . import naming
+from . import playpos
 from . import settings as S
 from .media import is_video
 
@@ -45,6 +51,12 @@ VOL_STEP = 5
 DEFAULT_VOL = 60
 FALLBACK_FRAME_MS = 33  # 帧率读不到时按 30fps 估，只影响逐帧步长
 SAY_MS = 2600           # 画面提示条挂多久
+SAVE_POS_MS = playpos.SAVE_EVERY_MS   # 播放中多久落一次进度
+RESUME_TRIES = 8        # 续播最多重发几次 seek（每次间隔 150ms ≈ 追 1.2 秒）
+RESUME_RETRY_MS = 150
+
+# 倍速档位。0.5 起：再慢就听不清人声；3x 封顶：再快 Qt 后端就开始丢帧
+RATES = (0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0)
 
 
 class VideoWindow(QWidget):
@@ -63,10 +75,22 @@ class VideoWindow(QWidget):
         self._hinted = False        # 本片是否已经提示过「Ctrl+E 取帧」
         self._frame_rate = 0.0      # 元数据里的帧率，读不到就 0（按 30fps 估）
         self._frame_ms = FALLBACK_FRAME_MS
+        # 续播：duration 还没出来时 setPosition 会被后端丢掉（那时它还不知道
+        # 片长），先记着目标，等 durationChanged 再落地
+        self._resume_plan = 0
+        self._resume_try = 0        # 正在追的目标；落地后清 0
+        self._resume_left = 0       # 还能追几次，别无限重发
+        try:
+            self._rate = float(S.load().get("player_rate") or 1.0)
+        except Exception:
+            self._rate = 1.0
+        if self._rate not in RATES:
+            self._rate = 1.0
 
         self.setObjectName("main")
-        # 600 是控制条的下限：再窄下去进度条会被挤到十几像素，拖不动
-        self.setMinimumSize(600, 360)
+        # 660 是控制条的下限：比 600 多出的 60 给了倍速按钮，
+        # 再窄下去进度条会被挤到几十像素，拖不准
+        self.setMinimumSize(660, 380)
         self.setWindowTitle(T(CFG.title))
         # 默认的 QWidget 不接键盘（NoFocus），空格 / 方向键全按不动
         self.setFocusPolicy(Qt.StrongFocus)
@@ -82,6 +106,9 @@ class VideoWindow(QWidget):
         self.audio = QAudioOutput(self)
         self.player.setAudioOutput(self.audio)
         self.audio.setVolume(DEFAULT_VOL / 100.0)
+        # 倍速在 setSource 前后设都行，但必须每片都设：换 source 后
+        # playbackRate 会被后端重置回 1.0（Qt 6 的行为）
+        self.player.setPlaybackRate(self._rate)
 
         self.video = QVideoWidget(self)
         self.video.setFocusPolicy(Qt.NoFocus)   # 键盘全给窗口，空格才按得动
@@ -117,6 +144,17 @@ class VideoWindow(QWidget):
         self._toast_timer = QTimer(self)
         self._toast_timer.setSingleShot(True)
         self._toast_timer.timeout.connect(self._toast.hide)
+
+        # 进度落盘：只在播放中跑，暂停时 position 不动，写了也是同一个值
+        self._pos_timer = QTimer(self)
+        self._pos_timer.setInterval(SAVE_POS_MS)
+        self._pos_timer.timeout.connect(self._save_pos)
+
+        # 续播的追击定时器。必须是 self 的子对象：singleShot(ms, self.method)
+        # 在窗口销毁后还会触发一次，对象已析构就崩
+        self._rtimer = QTimer(self)
+        self._rtimer.setSingleShot(True)
+        self._rtimer.timeout.connect(self._resume_tick)
 
         # 单击画面 = 播放/暂停，双击 = 全屏。两者会连着来（双击也发单击），
         # 所以单击压在 220ms 的定时器里：这段时间内来了第二击就只当双击
@@ -191,6 +229,25 @@ class VideoWindow(QWidget):
         self.lb_time.setObjectName("vtime")
         self.lb_time.setFocusPolicy(Qt.NoFocus)
         h.addWidget(self.lb_time)
+
+        # 倍速：用文字按钮不用图标 —— 「1.5×」比任何图标都直白，而且
+        # 一眼能看出当前档位，不用点开才知道
+        self.btn_rate = QPushButton(f"{self._rate:g}×", bar)
+        self.btn_rate.setObjectName("vrate")
+        self.btn_rate.setFixedSize(46, 34)
+        self.btn_rate.setFocusPolicy(Qt.NoFocus)
+        self.btn_rate.setCursor(Qt.PointingHandCursor)
+        self.btn_rate.setToolTip(T("Playback speed ([ / ])"))
+        # 颜色必须写进 inline 样式：控件自己的样式表优先级高于 _paint_bar 里
+        # 的 #vbar QPushButton#vrate，不写就退回系统灰，深色底上糊成一团
+        self.btn_rate.setStyleSheet(
+            "QPushButton{background:transparent;border:none;"
+            f"color:{self._pal().text};"
+            "font-size:12px;font-family:'Microsoft YaHei';}"
+            f"QPushButton:hover{{color:{self._pal().accent};}}"
+        )
+        self.btn_rate.clicked.connect(lambda *_: self._rate_menu())
+        h.addWidget(self.btn_rate)
 
         # 取帧放在时间右一边：看完画面、停准了再点，顺手
         self.btn_grab = self._btn(icons.grab_icon(), T("Grab frame  Ctrl+E"))
@@ -272,6 +329,9 @@ class VideoWindow(QWidget):
     def _load(self, i: int, autoplay: bool = True) -> None:
         if not self.paths:
             return
+        # 先把上一段的进度记下来：这会儿 self.idx 还指着旧片，
+        # 等下面改完 idx，存的就是新片的位置了（0）—— 等于白丢
+        self._save_pos()
         self.idx = max(0, min(i, len(self.paths) - 1))
         p = self.paths[self.idx]
         self._ended = False
@@ -281,10 +341,15 @@ class VideoWindow(QWidget):
         self._hinted = False
         self._frame_rate = 0.0
         self._frame_ms = FALLBACK_FRAME_MS
+        self._resume_plan = playpos.get(p)
+        self._resume_try = 0
+        self._resume_left = 0
         self.slider.setValue(0)
         self.lb_time.setText("0:00 / 0:00")
         self.setWindowTitle(f"{os.path.basename(p)} — {T(CFG.title)}")
         self.player.setSource(QUrl.fromLocalFile(os.path.abspath(p)))
+        # 换 source 会把 playbackRate 打回 1.0，每片都得重设
+        self.player.setPlaybackRate(self._rate)
         self.btn_prev.setEnabled(self.idx > 0)
         self.btn_next.setEnabled(self.idx < len(self.paths) - 1)
         if autoplay:
@@ -309,6 +374,9 @@ class VideoWindow(QWidget):
             self.player.play()
 
     def _seek_by(self, ms: int) -> None:
+        # 用户自己动手找位置了：待续播的目标作废，别等 duration 来了
+        # 又把人拽回上次看到的地方
+        self._cancel_resume()
         dur = self.player.duration()
         pos = self.player.position() + ms
         if dur > 0:
@@ -330,6 +398,7 @@ class VideoWindow(QWidget):
                 self._say(T("Not loaded yet, or this is a live stream — "
                             "frame stepping needs seekable VOD"))
             return
+        self._cancel_resume()
         if self.player.playbackState() == QMediaPlayer.PlayingState:
             self.player.pause()
         step = max(1, self._frame_ms)
@@ -423,10 +492,54 @@ class VideoWindow(QWidget):
 
     def _on_dur(self, ms: int) -> None:
         self.slider.setRange(0, max(0, ms))
+        # 续播在这里落地：setSource 那一刻后端还不知道片长，那时 seek 会被忽略
+        if self._resume_plan:
+            plan, self._resume_plan = self._resume_plan, 0
+            if 0 < plan < ms:
+                self._say(T("Resumed at {pos} · Home to start over").format(
+                    pos=self._fmt(plan)))
+                # 续播的片子说明之前看过，别再让「Ctrl+E 取帧」的首次提示
+                # 把这句话顶掉（第一帧一到就会说一次）
+                self._hinted = True
+                self._resume_seek(plan)
+
+    def _resume_seek(self, plan: int) -> None:
+        """把续播位置真的跳过去。
+
+        durationChanged 刚发时后端往往还没进入可 seek 的状态，setPosition
+        会被静默丢掉（实测跳完停在 1 秒）。所以先发一次，再检查位置有没有
+        到位，没到就重发，最多 RESUME_TRIES 次；到位了立刻停手，
+        不能一直拽着不放 —— 用户自己往后拖的时候还在追就成抢方向盘了。
+        """
+        self._resume_try = plan
+        self._resume_left = RESUME_TRIES
+        self.player.setPosition(plan)
+        self._rtimer.start(RESUME_RETRY_MS)
+
+    def _resume_tick(self) -> None:
+        if not self._resume_try:
+            return
+        if abs(self.player.position() - self._resume_try) < 1200:
+            self._resume_try = 0
+            self._on_pos(self.player.position())
+            return
+        self._resume_left -= 1
+        if self._resume_left <= 0:
+            self._resume_try = 0     # 追不上就算了：从头播也比卡着强
+            return
+        self.player.setPosition(self._resume_try)
+        self._rtimer.start(RESUME_RETRY_MS)
+
+    def _cancel_resume(self) -> None:
+        """用户自己动位置了，续播作废。"""
+        self._resume_plan = 0
+        self._resume_try = 0
 
     def _on_status(self, status) -> None:
         if status == QMediaPlayer.EndOfMedia:
             self._ended = True
+            # 看完了就把记录清掉：下次再双击应该从头，而不是停在尾声
+            self._drop_pos()
             self._sync_play()
         elif status == QMediaPlayer.InvalidMedia:
             self.setWindowTitle(T("Cannot play this video"))
@@ -501,6 +614,57 @@ class VideoWindow(QWidget):
             g.y() + max(0, g.height() - self._toast.height() - 28),
         )
 
+    # ------------------------------------------------------------ 倍速 / 进度
+    def _rate_menu(self) -> None:
+        m = QMenu(self)
+        for r in RATES:
+            a = m.addAction(f"{r:g}×")
+            a.setCheckable(True)
+            a.setChecked(abs(r - self._rate) < 1e-3)
+            a.triggered.connect(lambda *_, rr=r: self._set_rate(rr))
+        # 从按钮上方弹：控制条贴着窗口底边，往下弹会出屏。
+        # exec() 收的是全局坐标，别再混一个 move() —— 两个一起用位置会飘
+        g = self.btn_rate.mapToGlobal(QPoint(0, 0))
+        m.exec(QPoint(g.x() - 2, g.y() - m.sizeHint().height() - 6))
+
+    def _set_rate(self, r: float) -> None:
+        self._rate = r
+        self.player.setPlaybackRate(r)
+        self.btn_rate.setText(f"{r:g}×")
+        # 存进设置：看短剧的人常年 1.5x，下次开窗不该又回到 1.0
+        try:
+            cfg = dict(S.load())
+            cfg["player_rate"] = r
+            S.save(cfg)
+        except Exception:
+            pass
+        self._say(T("Playback speed {rate}×").format(rate=f"{r:g}"))
+
+    def _cycle_rate(self, step: int) -> None:
+        try:
+            i = RATES.index(self._rate)
+        except ValueError:
+            i = RATES.index(1.0)
+        self._set_rate(RATES[max(0, min(len(RATES) - 1, i + step))])
+
+    def _save_pos(self) -> None:
+        if not self.paths:
+            return
+        # Stopped 状态下 position() 恒为 0（stop 会归零），这时候记等于
+        # 把「看过一半」擦成「没看过」。关窗前那次保存发生在 stop() 之前，
+        # 所以不会被这条挡住
+        if self.player.playbackState() == QMediaPlayer.StoppedState:
+            return
+        dur = self.player.duration()
+        if dur > 0:
+            playpos.put(self.paths[self.idx], self.player.position(), dur)
+        playpos.flush()
+
+    def _drop_pos(self) -> None:
+        if self.paths:
+            playpos.drop(self.paths[self.idx])
+            playpos.flush()
+
     def _sync_play(self) -> None:
         if self._ended:
             icon = icons.replay_icon()
@@ -509,6 +673,19 @@ class VideoWindow(QWidget):
         else:
             icon = icons.play_icon()
         self.btn_play.setIcon(icon)
+        # 进度定时器只在真正播放时跑：暂停时 position 不动，
+        # 写下去也是同一个数，白耗 IO
+        state = self.player.playbackState()
+        if state == QMediaPlayer.PlayingState:
+            if not self._pos_timer.isActive():
+                self._pos_timer.start()
+        else:
+            self._pos_timer.stop()
+            # 只在「暂停」时补记一次。Stopped 绝对不能记 —— stop() 会把
+            # position 归零，而且换片时 setSource 也会先停一下：那一下
+            # 记下去就是把 0 或者旧片的位置写进新片的记录里（踩过）
+            if state == QMediaPlayer.PausedState:
+                self._save_pos()
 
     def _seek_start(self) -> None:
         self._seeking = True
@@ -518,7 +695,18 @@ class VideoWindow(QWidget):
 
     def _seek_done(self) -> None:
         self._seeking = False
+        self._cancel_resume()
         self.player.setPosition(self.slider.value())
+
+    def _restart(self) -> None:
+        """回到开头，顺手把「上次看到哪」清掉 —— 用户点了 Home 就是
+        明确要重新看，下次打开不该又跳回半路。"""
+        self._cancel_resume()
+        self._ended = False
+        self.player.setPosition(0)
+        self._drop_pos()
+        self._sync_play()
+        self._say(T("From the beginning"))
 
     @staticmethod
     def _fmt(ms: int) -> str:
@@ -553,6 +741,12 @@ class VideoWindow(QWidget):
             self.vol.setValue(max(0, self.vol.value() - VOL_STEP))
         elif k == Qt.Key_M:
             self.toggle_mute()
+        elif k == Qt.Key_BracketLeft:
+            self._cycle_rate(-1)
+        elif k == Qt.Key_BracketRight:
+            self._cycle_rate(1)
+        elif k == Qt.Key_Home:
+            self._restart()
         elif k == Qt.Key_E and (e.modifiers() & Qt.ControlModifier):
             self.take_frame()
         elif k == Qt.Key_PageUp:
@@ -572,6 +766,10 @@ class VideoWindow(QWidget):
         e.accept()
 
     def closeEvent(self, e) -> None:
+        # 关窗前把手里的进度落盘（定时器最多差了 15 秒，最后这一段别丢）
+        self._pos_timer.stop()
+        self._save_pos()
+        playpos.flush()
         # 释放解码器：不 stop 的话后台还在跑，句柄也占着文件
         self.player.stop()
         self.player.setSource(QUrl())

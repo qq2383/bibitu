@@ -3,7 +3,7 @@
   "slug": "player",
   "name": "Bibitu Media",
   "title": "Bibitu Media",
-  "version": "0.1.0-dev1",
+  "version": "0.2.0-dev1",
   "icon": "app.ico",
   "plugins": ["media"],
   "start_visible": false,

@@ -56,12 +56,12 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPalette
+from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPalette, QTextOption
 from PySide6.QtMultimedia import QAudioOutput, QMediaMetaData, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
-    QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMenu, QMessageBox,
-    QPushButton, QSlider, QVBoxLayout, QWidget,
+    QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel,
+    QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSlider, QVBoxLayout, QWidget,
 )
 
 from core import theme as th
@@ -151,6 +151,42 @@ def collect_videos(paths) -> list[str]:
     return out
 
 
+class _UrlDialog(QDialog):
+    """贴 m3u8 / 直链用的宽输入框。
+
+    QInputDialog.getText 只有一行、宽度写死，长链接粘进去全是省略号，
+    改一个字符得横向拖半天。这里换成可拉伸的多行框 + 任意位置折行，
+    窗口本身也能拖大；内容仍按单条地址处理。
+    """
+
+    def __init__(self, text: str = "", parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(T("Open URL"))
+        self.setMinimumWidth(560)
+        self.resize(660, 200)
+
+        v = QVBoxLayout(self)
+        v.setContentsMargins(14, 12, 14, 12)
+        v.setSpacing(10)
+        v.addWidget(QLabel(T("Video or m3u8 address:"), self))
+
+        self.edit = QPlainTextEdit(self)
+        self.edit.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+        self.edit.setWordWrapMode(QTextOption.WrapAnywhere)
+        self.edit.setPlainText(text)
+        v.addWidget(self.edit, 1)
+
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        self.edit.setFocus()
+
+    def value(self) -> str:
+        """折进来的换行/空白不是地址的一部分。"""
+        return "".join(self.edit.toPlainText().split())
+
+
 class PlayerWindow(QWidget):
     """一扇窗播一段（同目录的视频一起进来，用 ‹ › 翻）。"""
 
@@ -232,7 +268,9 @@ class PlayerWindow(QWidget):
             self._volume = DEFAULT_VOL
         if not (0 <= self._volume <= 100):
             self._volume = DEFAULT_VOL
-        self._panel_open = bool(cfg.get("panel_open", True))
+        # 侧栏每次启动都展开。以前会把收起状态写盘，结果下次打开「列表没了」，
+        # 还得找按钮——底部那个按钮本来就是临时切一下用的，不该跨进程记住。
+        self._panel_open = True
         # 上次的列表：只有播放器 app 自己开的那扇窗才恢复。从图库点进来的
         # 窗口列表由调用方给，恢复一份「上次的」会把这次要看的片子顶掉
         if self.list_panel and not self.paths:
@@ -421,6 +459,7 @@ class PlayerWindow(QWidget):
             self._recent = recent.load()
             self._sync_panel()
         self._apply_min_width()
+        self._sync_panel_visuals()   # 控制条「列表」按钮的按下态跟初始配置对齐
 
         if self.paths:
             cur = self.paths[self.idx] if self.idx < len(self.paths) else ""
@@ -445,6 +484,29 @@ class PlayerWindow(QWidget):
         h = QHBoxLayout(bar)
         h.setContentsMargins(10, 0, 10, 0)
         h.setSpacing(8)
+
+        # 侧栏开关放控制条最左端：它管的是左侧栏，左下角对着左上角，位置对应更顺。
+        # 带字 + 按下态，一眼看出列表开没开。之前在左边缘留常驻窄边太丑，已撤掉。
+        self.btn_list = None
+        if self.list_panel:
+            p = self._pal()
+            self.btn_list = QPushButton(T("List"), bar)
+            self.btn_list.setObjectName("vlist")
+            self.btn_list.setFixedSize(46, 34)
+            self.btn_list.setIcon(icons.list_icon())
+            self.btn_list.setIconSize(QSize(16, 16))
+            self.btn_list.setCheckable(True)
+            self.btn_list.setFocusPolicy(Qt.NoFocus)
+            self.btn_list.setCursor(Qt.PointingHandCursor)
+            self.btn_list.setStyleSheet(
+                "QPushButton{background:transparent;border:none;"
+                f"color:{p.text};font-size:12px;font-family:'Microsoft YaHei';}}"
+                f"QPushButton:checked{{background:{p.hover};"
+                f"color:{p.accent};border-radius:4px;}}"
+                f"QPushButton:hover{{color:{p.accent};}}"
+            )
+            self.btn_list.clicked.connect(lambda *_: self._toggle_panel())
+            h.addWidget(self.btn_list)
 
         self.btn_prev = self._btn(icons.chevron_icon(self._icol(), True), T("Previous video"))
         self.btn_prev.clicked.connect(lambda *_: self._step(-1))
@@ -535,7 +597,6 @@ class PlayerWindow(QWidget):
         # 模式用文字按钮，理由同倍速：「顺序 / 循环 / 单集」三个词比任何
         # 循环图标都好认，不用点开也知道当前是什么
         self.btn_mode = None
-        self.btn_list = None
         if self.list_panel:
             self.btn_mode = QPushButton("", bar)
             self.btn_mode.setObjectName("vmode")
@@ -551,10 +612,6 @@ class PlayerWindow(QWidget):
             self.btn_mode.clicked.connect(lambda *_: self._cycle_mode())
             h.addWidget(self.btn_mode)
             self._sync_mode()
-
-            self.btn_list = self._btn(icons.list_icon(), T("Playlist (L)"))
-            self.btn_list.clicked.connect(lambda *_: self._toggle_panel())
-            h.addWidget(self.btn_list)
 
         self._paint_bar(bar)
         return bar
@@ -1029,6 +1086,21 @@ class PlayerWindow(QWidget):
         w = MIN_W + (PANEL_W if self.panel is not None and self._panel_open else 0)
         self.setMinimumSize(w, 380)
 
+    def _sync_panel_visuals(self) -> None:
+        """控制条那个「列表」按钮就是开关：按下=显示，弹起=隐藏。
+
+        全屏用 _fs_panel，窗口用 _panel_open；退出全屏时按钮跟着窗口态回去。
+        """
+        if self.panel is None:
+            return
+        show = self._fs_panel if self.isFullScreen() else self._panel_open
+        self.panel.setVisible(show)
+        if self.btn_list is not None:
+            self.btn_list.setChecked(show)
+            self.btn_list.setToolTip(
+                T("Hide playlist (L)") if show else T("Show playlist (L)")
+            )
+
     def _toggle_panel(self) -> None:
         if self.panel is None:
             return
@@ -1036,15 +1108,13 @@ class PlayerWindow(QWidget):
             # 全屏里的列表是另一份状态：默认收起，按钮 / L 可以临时展开看，
             # 但**不写盘**、也不动 panel_open —— 退出全屏还是用户原来那样
             self._fs_panel = not self._fs_panel
-            self.panel.setVisible(self._fs_panel)
+            self._sync_panel_visuals()
             self._say(T("Playlist shown") if self._fs_panel else T("Playlist hidden"))
             return
-        show = not self._panel_open
-        self._panel_open = show
-        self.panel.setVisible(show)
+        self._panel_open = not self._panel_open
+        self._sync_panel_visuals()
         self._apply_min_width()
-        S.update(panel_open=show)
-        self._say(T("Playlist shown") if show else T("Playlist hidden"))
+        self._say(T("Playlist shown") if self._panel_open else T("Playlist hidden"))
 
     def _sync_mode(self) -> None:
         if self.btn_mode is None:
@@ -1251,17 +1321,14 @@ class PlayerWindow(QWidget):
     def open_url(self) -> None:
         """粘一个 m3u8 / 直链地址来播。
 
-        Qt 只能把 URL 原样交给 FFmpeg 后端，给不了 Referer/UA —— 需要防盗链
-        的站会直接 403，那种要走 hls.py 的本地中转（还没做）。
+        Qt 只把 URL 交给 FFmpeg 后端，给不了 Referer/UA；需要防盗链的站会
+        403，那种由 hls.py 的本地中转兜底（播放列表里默认就走它）。
         """
         clip = (QGuiApplication.clipboard().text() or "").strip()
-        text, ok = QInputDialog.getText(
-            self, T("Open URL"), T("Video or m3u8 address:"),
-            text=clip if is_url(clip) else "",
-        )
-        if not ok:
+        dlg = _UrlDialog(clip if is_url(clip) else "", self)
+        if dlg.exec() != QDialog.Accepted:
             return
-        url = (text or "").strip()
+        url = dlg.value()
         if not url:
             return
         if not is_url(url):
@@ -1313,8 +1380,7 @@ class PlayerWindow(QWidget):
         self.btn_fs.setIcon(icons.fullscreen_icon(exit_=True))
         self.btn_fs.setToolTip(T("Exit full screen (Esc)"))
         self._fs_panel = False
-        if self.panel is not None:
-            self.panel.setVisible(False)
+        self._sync_panel_visuals()
         self.bar.setVisible(True)
         self._wake_fs()
         self._fs_pos = QCursor.pos()
@@ -1328,8 +1394,7 @@ class PlayerWindow(QWidget):
         self._fs_bar_timer.stop()
         self.bar.setVisible(True)
         self._fs_panel = False
-        if self.panel is not None:
-            self.panel.setVisible(self._panel_open)   # 全屏期间怎么折腾都还原
+        self._sync_panel_visuals()   # 全屏期间怎么折腾都还原到窗口态的配置
 
     def _wake_fs(self) -> None:
         """有鼠标动 / 按键：把控制条放出来，重新开始计时。

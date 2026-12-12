@@ -21,9 +21,7 @@
 
 from __future__ import annotations
 
-import ctypes
 import os
-from ctypes import wintypes
 
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPalette, QPixmap
@@ -46,6 +44,7 @@ from core.paths import log
 
 from . import settings as S
 from .media import VIDEO_EXTS
+from .platform_backend import move_to_trash
 
 # media 插件发布的服务名。写死在两处（发布方 / 使用方），所以只放一行常量，
 # 改名字时 grep 得到
@@ -140,35 +139,12 @@ def _video_icon(size: int) -> QIcon:
 
 
 def _trash(path: str) -> bool:
-    """扔进回收站。直接 os.remove 是不可逆的，截图工具不该有这种按钮。"""
-    try:
-        SHFileOperationW = ctypes.windll.shell32.SHFileOperationW
-    except Exception:
-        return False
+    """扔进回收站。直接 os.remove 是不可逆的，截图工具不该有这种按钮。
 
-    class SHFILEOPSTRUCTW(ctypes.Structure):
-        _fields_ = [
-            ("hwnd", wintypes.HWND),
-            ("wFunc", wintypes.UINT),
-            ("pFrom", wintypes.LPCWSTR),
-            ("pTo", wintypes.LPCWSTR),
-            ("fFlags", ctypes.c_uint16),
-            ("fAnyOperationsAborted", wintypes.BOOL),
-            ("hNameMappings", ctypes.c_void_p),
-            ("lpszProgressTitle", wintypes.LPCWSTR),
-        ]
-
-    FO_DELETE = 3
-    FOF_ALLOWUNDO = 0x0040
-    FOF_NOCONFIRMATION = 0x0010
-    op = SHFILEOPSTRUCTW()
-    op.hwnd = None
-    op.wFunc = FO_DELETE
-    # 双 \0 结尾才算列表结束，少一个就删不掉
-    op.pFrom = os.path.abspath(path) + "\0\0"
-    op.pTo = None
-    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION
-    return SHFileOperationW(ctypes.byref(op)) == 0
+    Win 的实现（SHFileOperationW）原样搬到 platform_backend.py，行为不变；
+    Mac 走 Qt 的 QFile.moveToTrash()。
+    """
+    return move_to_trash(path)
 
 
 class GalleryPage(QWidget):

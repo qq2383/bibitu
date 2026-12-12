@@ -13,8 +13,8 @@
 2. 截图前把主窗口藏掉（否则每张截图都带着自己的窗口），收尾再叫回来
 3. 热键注册失败要说人话（被输入法/别的软件占了是最常见的原因）
 
-热键用 Win32 RegisterHotKey —— 截图工具必须在别的程序在前台时也能响应，
-Qt 的 QShortcut 做不到这一点。
+热键走平台后端（Win = RegisterHotKey，Mac = Carbon RegisterEventHotKey）——
+截图工具必须在别的程序在前台时也能响应，Qt 的 QShortcut 做不到这一点。
 """
 
 from __future__ import annotations
@@ -29,11 +29,17 @@ from .hotkeys import HotkeyFilter
 from .hotkeys import register as hk_register
 from .hotkeys import unregister as hk_unregister
 from .overlay import Overlay
+from .platform_backend import (
+    IS_MAC,
+    RECORDING_AVAILABLE,
+    check_screen_permission,
+    open_permission_settings,
+)
 
 API_VERSION = 2
 
-# 注册 id 用两个不常见的值，避免和别的程序撞（RegisterHotKey 的 id 只在
-# 本进程内唯一，但排查问题时一眼能认出来是谁）
+# 注册 id 用两个不常见的值，避免和别的程序撞（热键 id 只在本进程内唯一，
+# 但排查问题时一眼能认出来是谁）
 HK_MAIN = 0xB1B1
 HK_DELAY = 0xB1B2
 HK_REC = 0xB1B3
@@ -79,9 +85,32 @@ def _show_main() -> None:
 
 
 # ------------------------------------------------------------------ 录屏 / 打开
+def _mac_recording_notice() -> None:
+    """Mac 录屏还没接 —— 说清楚，别让用户以为按钮坏了。"""
+    from PySide6.QtWidgets import QMessageBox
+
+    QMessageBox.information(
+        _win(),
+        _api.t("Record screen"),
+        _api.t("Screen recording isn't available on macOS yet — "
+               "screenshot tools work as usual."),
+    )
+
+
+def _open_permissions() -> None:
+    """跳到系统设置，让用户自己打开屏幕录制权限（macOS 不让代码代劳）。"""
+    open_permission_settings()
+    _api.status(_api.t(
+        "Enable Bibitu under Screen & System Audio Recording, then restart the app"
+    ))
+
+
 def _record() -> None:
     """顶栏/托盘那个「录屏」，以及录屏热键。录制中再按 = 停止。"""
     global _flow
+    if not RECORDING_AVAILABLE:
+        _mac_recording_notice()
+        return
     # 截图遮罩开着时按录屏键：先把那张收掉。两个全屏遮罩叠在一起，
     # 上面那个抢键盘、下面那个不响应，看起来就是「按了没反应」
     _close_overlay()
@@ -314,7 +343,11 @@ def install_hotkeys() -> bool:
         log(f"[capture] 延时热键 {CFG.format_hotkey(mods2, vk2)} 注册失败")
 
     mods3, vk3 = _hotkey_pair("record_hotkey", (CFG.MOD_ALT, 0x57))
-    if hk_register(HK_REC, mods3, vk3):
+    if not RECORDING_AVAILABLE:
+        # Mac 录屏后端还没接，别注册一颗按下去没反应的键
+        hk_unregister(HK_REC)
+        ok_rec = True
+    elif hk_register(HK_REC, mods3, vk3):
         ok_rec = True
     else:
         log(f"[capture] 录屏热键 {CFG.format_hotkey(mods3, vk3)} 注册失败")
@@ -381,7 +414,15 @@ def register(api) -> None:
     api.tray_menu.add(
         hot_delay, lambda: _capture(DELAY_SECONDS), key="capture.delay", order=11
     )
-    api.tray_menu.add(hot_rec, _record, key="capture.tray.rec", order=12)
+    if RECORDING_AVAILABLE:
+        api.tray_menu.add(hot_rec, _record, key="capture.tray.rec", order=12)
+    else:
+        api.tray_menu.add(
+            lambda: f"{api.t('Record screen')}\t{api.t('not available on macOS yet')}",
+            _mac_recording_notice,
+            key="capture.tray.rec.na",
+            order=12,
+        )
 
     # 顶栏：截图 / 录屏 / 打开。三个都是真功能，点了就干活
     from . import icons
@@ -394,14 +435,15 @@ def register(api) -> None:
         order=10,
         icon=_bar_icon(icons.shot_icon),
     )
-    api.bar.add(
-        lambda: f"{api.t('Record screen')}  ({_hotkey_text('record_hotkey', (CFG.MOD_ALT, 0x57))})",
-        _record,
-        key="capture.bar.rec",
-        section="left",
-        order=11,
-        icon=_bar_icon(icons.record_icon),
-    )
+    if RECORDING_AVAILABLE:
+        api.bar.add(
+            lambda: f"{api.t('Record screen')}  ({_hotkey_text('record_hotkey', (CFG.MOD_ALT, 0x57))})",
+            _record,
+            key="capture.bar.rec",
+            section="left",
+            order=11,
+            icon=_bar_icon(icons.record_icon),
+        )
     api.bar.add(
         lambda: api.t("Open an image"),
         _open_image,
@@ -451,6 +493,17 @@ def register(api) -> None:
     )
 
     install_hotkeys()
+    if IS_MAC and check_screen_permission() is False:
+        # macOS 不让代码弹权限框，只能给入口让用户自己点。授权后要重启 app。
+        api.tray_menu.add(
+            lambda: api.t("Grant Screen Recording permission…"),
+            _open_permissions,
+            key="capture.mac.permission",
+            order=13,
+        )
+        _api.status(
+            _api.t("Screen Recording permission needed — see tray menu")
+        )
     api.log(
         f"截图已就绪：{CFG.format_hotkey(*_hotkey_pair('hotkey', (CFG.MOD_ALT, 0x51)))}"
     )

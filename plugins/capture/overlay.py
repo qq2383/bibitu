@@ -3,7 +3,7 @@
 从 bibitu_old / bibitu.py 整段搬过来的（原 329~1171 行），只改了导入路径：
 
     CFG / cfg()   → 插件自带的 settings.py（配置落在 data/<slug>/capture/）
-    winpick       → 同目录模块
+    winpick       → platform_backend 按平台路由（Win=winpick / Mac=mac_backend）
     pin           → 同目录模块（钉屏，缺了就是钉不上，不影响截图）
 
 标注、取字、撤销、导出全在 editor.AnnoEditor 里，这里只负责「图从哪来、
@@ -15,8 +15,6 @@ from __future__ import annotations
 import os
 import sys
 import time
-import ctypes
-from ctypes import wintypes
 
 from PySide6.QtCore import (
     Qt, QPoint, QRect, QRectF, QSize, Signal, QTimer, QEvent,
@@ -102,7 +100,7 @@ class Overlay(AnnoEditor):
         # 那时候再问只能问到自己（名字模板里的 {title} 会变成 "Bibitu"）。
         self.shot_title = ""
         try:
-            from . import winpick
+            from . import platform_backend as winpick
             self.shot_title = winpick.foreground_title()
         except Exception:
             pass
@@ -152,7 +150,7 @@ class Overlay(AnnoEditor):
         # 当前底图上「透视」的是哪个窗口（底图被换成它自己的完整内容）。
         # 只有「单击选中整窗」时才会有值，选区一变就必须清掉 —— 见 _drop_persp。
         self._persp_win = None
-        self._wp = None              # winpick 模块（懒加载，mouseMove 里不能每帧 import）
+        self._wp = None              # 平台窗口后端（懒加载，mouseMove 里不能每帧 import）
         self.load_windows()
         self._update_hover(QCursor.pos())
 
@@ -175,7 +173,7 @@ class Overlay(AnnoEditor):
         """
         self.win_list = []
         try:
-            from . import winpick
+            from . import platform_backend as winpick
             self._wp = winpick
             dpr = self.pixmap.devicePixelRatio() or 1.0
             g = self.screen.geometry()

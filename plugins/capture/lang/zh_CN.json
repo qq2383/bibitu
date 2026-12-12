@@ -375,5 +375,11 @@
   "Large": "大",
   "Switch anyway": "切换",
   "Stay here": "留在这张",
-  "The media plugin is not loaded": "播放器插件没有加载，视频播不了"
+  "The media plugin is not loaded": "播放器插件没有加载，视频播不了",
+  "Screen recording isn't available on this platform yet": "这个平台暂不支持录屏",
+  "Screen recording isn't available on macOS yet — screenshot tools work as usual.": "macOS 版暂未接入录屏，截图功能照常可用。",
+  "not available on macOS yet": "macOS 暂不支持",
+  "Grant Screen Recording permission…": "授予屏幕录制权限…",
+  "Screen Recording permission needed — see tray menu": "需要屏幕录制权限 —— 见托盘菜单",
+  "Enable Bibitu under Screen & System Audio Recording, then restart the app": "在系统设置的「屏幕与系统音频录制」里勾上 Bibitu，然后重启应用"
 }

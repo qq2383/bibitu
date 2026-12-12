@@ -413,8 +413,31 @@ api.refresh()                      注册完想让界面立刻跟新时调
 分片缓存不在项目目录里：`%LOCALAPPDATA%\Bibitu\stream\`（2GB 上限，
 别放进 TEMP —— 磁盘清理会把它整份清掉）。
 
-热键为什么是 Win32 `RegisterHotKey` 而不是 `QShortcut`：截图必须在别的程序在前台时响应，
+热键为什么必须是系统级而不是 `QShortcut`：截图要在别的程序在前台时响应，
 QShortcut 出了本窗口就失效。注册失败（被输入法/别的软件占）要说人话，不能静默。
+
+### 平台支持（2026-12-12）
+
+只做 **Windows + macOS**，Linux 只保证 import 不崩、整屏截图能用，不承诺体验。
+上层只认 `platform_backend.py` 这一组接口，平台差异全在后端：
+
+| 文件 | 职责 |
+|---|---|
+| `platform_backend.py` | 按 `sys.platform` 路由：Win / Mac / 其他 |
+| `winpick.py`、`win_hotkeys.py`、`win_grabber.py` | Windows 原实现，从已验收代码原样搬出，行为没改 |
+| `mac_backend.py` | Carbon 热键 + Quartz 窗口识别 + 权限探测 + `QFile.moveToTrash` |
+
+Mac 已接：全局热键（`RegisterEventHotKey`，**不需要辅助功能权限**）、窗口识别、
+整屏截图（Qt `grabWindow`）、回收站、权限探测与系统设置引导。
+Mac 未接：**录屏**（入口不注册）、单击抓整窗（退化成在整屏底图上框选那块区域）。
+
+macOS 权限必须用户自己点（系统不让代码代劳）：「系统设置 → 隐私与安全性 →
+屏幕与系统音频录制」勾上后**要重启 app**。adhoc 签名的 cdhash 每次构建都变，
+TCC 会当成另一个应用、授权反复失效；正式发版要用 Developer ID 签名 + 公证，
+且 bundle id 从头到尾不能改。
+
+**Mac 侧代码尚未在真机验证**（本机只有 Windows）。权限弹窗、Retina 坐标、
+全屏空间这三样虚拟机和 CI 都验不出来，必须在 Mac 上实测。
 
 ## 还没接（下一步）
 

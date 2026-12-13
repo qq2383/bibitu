@@ -1,6 +1,6 @@
 # Bibitu（中文说明）
 
-[English](README.md) 为主文档；独立播放器已拆到 [bibitu-media](../bibitu-media/README.md)。
+[English](README.md) 为主文档。独立播放器已拆到单独项目，做好后再补上链接。
 
 截图、录屏、看图带标注、视频取帧标注——Windows / macOS 桌面工具，纯本地运行，绿色版。
 

@@ -18,7 +18,7 @@ One desktop tool for the whole capture-to-annotation workflow — on Windows and
   <img src="docs/screenshots/gallery.png" alt="Bibitu gallery" width="760">
 </p>
 
-[中文说明](README.zh-CN.md) · [Standalone player: Bibitu Media](../bibitu-media/README.md)
+[中文说明](README.zh-CN.md)
 
 ## What it does
 
@@ -30,7 +30,7 @@ One desktop tool for the whole capture-to-annotation workflow — on Windows and
 
 **Image viewer** — opens straight into annotation mode. Zoom follows the cursor; drag with Space + left click, middle click or the empty area; rotate ±90° with annotations intact; `←/→` walks the folder; `Ctrl+0` fits to the window and `Ctrl+1` returns to 1:1. Small images stay at 1:1 — scaling up only interpolates pixels, it adds no detail.
 
-**Video, where it belongs** — double-click a video in the gallery and it plays in a window with frame stepping, speed control, progress memory and a local relay for `.m3u8` streams (segment cache plus six prefetch threads; the grey band on the seek bar shows what is cached). `Ctrl+E` grabs the current frame, saves a PNG into the archive and opens it in the annotation window. The standalone player with a categorised library lives in a separate project, **Bibitu Media**.
+**Video, where it belongs** — double-click a video in the gallery and it plays in a window with frame stepping, speed control, progress memory and a local relay for `.m3u8` streams (segment cache plus six prefetch threads; the grey band on the seek bar shows what is cached). `Ctrl+E` grabs the current frame, saves a PNG into the archive and opens it in the annotation window.
 
 **The shell provides** — four themes (dark, light, cream, pink-white; the Windows title bar follows), English and Simplified Chinese (English is the source language — drop in a `lang/*.json` to add another), system tray, single-instance activation, global hotkeys and plugin fault isolation — a broken plugin is rolled back without killing the others.
 

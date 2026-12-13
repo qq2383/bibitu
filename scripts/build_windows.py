@@ -1,8 +1,7 @@
 """Windows 绿色版打包（onedir）。
 
 产出（每次自动挑一个空目录，不覆盖旧产物）：
-    dist/release<N>/Bibitu/      截屏 / 看图 / 播放器
-    dist/release<N>/BibituMedia/ 独立播放器
+    dist/release<N>/Bibitu/      截图 / 录屏 / 图库 / 标注（图库内视频播放与取帧）
     dist/release<N>/*.zip        对应压缩包
 
 布局刻意保持绿色版约定：exe 旁边就是 apps/、plugins/、lang/、assets/、data/。
@@ -25,7 +24,6 @@ DIST = ROOT / "dist" / "release"
 
 APPS = (
     ("bibitu", "Bibitu"),
-    ("player", "BibituMedia"),
 )
 
 HIDDEN = (

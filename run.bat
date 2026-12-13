@@ -1,14 +1,9 @@
 @echo off
 cd /d "%~dp0"
 
-rem run.bat          -> bibitu (default)
-rem run.bat player   -> apps\player
-set "APP=%~1"
-if "%APP%"=="" set "APP=bibitu"
-set "ENTRY=%~dp0apps\%APP%\main.py"
-title %APP%
-
-if not exist "%ENTRY%" goto noapp
+rem Bibitu - screenshot / recording / gallery / annotation.
+set "ENTRY=%~dp0apps\bibitu\main.py"
+title Bibitu
 
 rem Pick a python that actually has PySide6.
 rem pythonw dies silently when the module is missing, so check first.
@@ -35,16 +30,6 @@ python -c "import PySide6" >nul 2>nul
 if errorlevel 1 goto nodep
 start "" pythonw "%ENTRY%"
 exit /b 0
-
-:noapp
-echo.
-echo   Unknown app: %APP%
-echo.
-echo   Available:
-dir /b "%~dp0apps"
-echo.
-pause
-exit /b 1
 
 :nodep
 echo.

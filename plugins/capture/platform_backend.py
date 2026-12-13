@@ -10,6 +10,7 @@ Win 侧转发到原来的 winpick.py / win_hotkeys.py / win_grabber.py ——
     抓帧     make_grabber(x, y, w, h)  —— 不支持时返回 None
     杂项     move_to_trash(path)
              check_screen_permission() —— 只有 Mac 真做检查
+             request_screen_permission() —— 触发系统授权框（Mac 之外空实现）
              open_permission_settings()
     RECORDING_AVAILABLE —— Mac 上 False，界面据此不注册录屏入口
 """
@@ -74,6 +75,9 @@ if IS_WIN:
     def check_screen_permission():
         return True
 
+    def request_screen_permission() -> None:
+        pass
+
     def open_permission_settings() -> None:
         pass
 
@@ -94,6 +98,7 @@ elif IS_MAC:
     make_grabber = _mac.make_grabber
     move_to_trash = _mac.move_to_trash
     check_screen_permission = _mac.check_screen_permission
+    request_screen_permission = _mac.request_screen_permission
     open_permission_settings = _mac.open_permission_settings
     RECORDING_AVAILABLE = _mac.RECORDING_AVAILABLE
 
@@ -152,6 +157,9 @@ else:
 
     def check_screen_permission():
         return None
+
+    def request_screen_permission() -> None:
+        pass
 
     def open_permission_settings() -> None:
         pass

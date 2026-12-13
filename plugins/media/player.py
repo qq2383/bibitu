@@ -55,7 +55,8 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import (QElapsedTimer, QEvent, QPoint, QRect, QSize, Qt,
+                            QTimer, QUrl)
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPalette, QTextOption
 from PySide6.QtMultimedia import QAudioOutput, QMediaMetaData, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
@@ -258,8 +259,13 @@ class PlayerWindow(QWidget):
             self.idx = max(0, min(index, len(self.paths) - 1)) if self.paths else 0
         self._seeking = False       # 拖进度条时别让 positionChanged 抢方向盘
         self._ended = False         # 播完了：按钮换成「重播」
-        # 取帧：QVideoWidget 的 sink 自己留着最近一帧（videoFrame()），
-        # 抬手就能读，不用每帧再 toImage 拷一份 —— 播放时零额外开销
+        # 取帧：QVideoWidget 的 sink 在 macOS 上播完/暂停后会清掉 videoFrame()
+        # （实测播完 videoFrame().isValid()==False），所以出帧时自己缓存一份
+        # QImage，取帧时优先用它。节流到 100ms 一次，播放时开销可忽略。
+        self._frame_cache = None    # 最近一帧的独立 QImage
+        self._frame_cache_ms = 0    # 上次缓存的时间戳（QElapsedTimer 的 msecsSinceStart）
+        self._frame_clock = QElapsedTimer()
+        self._frame_clock.start()
         self._fresh = False         # 当前这帧是不是本片的（切集后先置 False）
         self._hinted = False        # 本片是否已经提示过「Ctrl+E 取帧」
         self._frame_rate = 0.0      # 元数据里的帧率，读不到就 0（按 30fps 估）
@@ -815,6 +821,7 @@ class PlayerWindow(QWidget):
         # 换片就把上一段的最后一帧作废：新片还没出画面时按 Ctrl+E，
         # 必须说「还没有画面」，而不是把上一个视频的尾巴存下来
         self._fresh = False
+        self._frame_cache = None    # 切集清掉上一片的最后一帧
         self._hinted = False
         self._frame_rate = 0.0
         self._frame_ms = FALLBACK_FRAME_MS
@@ -1713,10 +1720,24 @@ class PlayerWindow(QWidget):
         return True
 
     def _on_frame(self, frame) -> None:
-        """sink 每次出帧都经过这里。帧本体不用存 —— 取帧时向 sink 现要。"""
+        """sink 每次出帧都经过这里。
+
+        macOS 上 sink 在播放停止后会清掉 videoFrame()，等到人暂停下来点取帧
+        时已经拿不到了（实测播完 isValid()==False）。所以出帧时缓存一份独立
+        QImage。节流到 100ms，30fps 下每秒只拷 10 帧，开销可忽略。
+        """
         if not frame.isValid():
             return
         self._fresh = True
+        now = self._frame_clock.elapsed()
+        if now - self._frame_cache_ms >= 100 or self._frame_cache is None:
+            try:
+                img = frame.toImage()
+                if not img.isNull():
+                    self._frame_cache = img.copy()
+                    self._frame_cache_ms = now
+            except Exception:
+                pass
         self._hide_empty()
         if not self._frame_rate:
             self._read_rate()
@@ -1729,9 +1750,14 @@ class PlayerWindow(QWidget):
     def _current_image(self):
         """当前画面的 QImage；还没有画面就 None。
 
-        QVideoFrame 的缓冲是复用的，toImage() 出来的是独立 QImage，可以安心存盘。
+        优先用 _on_frame 缓存的那份 —— Mac 上 sink 播完就清空，实时读会拿到
+        失效帧。缓存没有（老 Qt 无 sink）再退回实时读，兼顾 Windows 原行为。
         """
-        if not self._fresh or self._sink is None:
+        if not self._fresh:
+            return None
+        if self._frame_cache is not None and not self._frame_cache.isNull():
+            return self._frame_cache
+        if self._sink is None:
             return None
         try:
             f = self._sink.videoFrame()

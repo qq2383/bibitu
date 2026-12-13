@@ -34,6 +34,7 @@ from .platform_backend import (
     RECORDING_AVAILABLE,
     check_screen_permission,
     open_permission_settings,
+    request_screen_permission,
 )
 
 API_VERSION = 2
@@ -105,11 +106,56 @@ def _open_permissions() -> None:
     ))
 
 
+_startup_permission_checked = False
+
+
+def _startup_permission() -> None:
+    """启动自检：触发系统授权框；被拒过导致框不弹时兜底打开系统设置页。"""
+    global _startup_permission_checked
+    if _startup_permission_checked:
+        return
+    _startup_permission_checked = True
+    if check_screen_permission() is not False:
+        return
+    log("[capture] 启动自检：无屏幕录制权限，请求系统授权框")
+    request_screen_permission()
+    # CGRequestScreenCaptureAccess 在「曾被拒绝」时静默不弹。留 6 秒给用户
+    # 读框/点允许；到点仍无权限，说明没弹或被拒，兜底开设置页（每个进程只一次）
+    QTimer.singleShot(6000, _startup_permission_fallback)
+
+
+def _startup_permission_fallback() -> None:
+    if check_screen_permission() is not False:
+        return
+    log("[capture] 系统授权框未生效（可能被拒绝过），打开系统设置页兜底")
+    open_permission_settings()
+    _api.status(_api.t(
+        "Screen Recording was denied before — turn Bibitu on in System Settings, "
+        "then restart"
+    ))
+
+
+def _deny_capture_no_permission() -> None:
+    """无屏幕录制权限：只触发 macOS 系统 TCC 授权框，不再弹自己的对话框。
+
+    系统框才是权威入口，用户点「允许 / 打开系统偏好设置」就能授权。之前这里
+    再叠一个 QMessageBox，两个框一起弹，看着重复。底栏补一句重启提示即可。
+    """
+    log("[capture] 无屏幕录制权限，触发系统授权框")
+    request_screen_permission()
+    _api.status(_api.t(
+        "Allow screen recording in the system popup, then quit and reopen Bibitu"
+    ))
+
+
 def _record() -> None:
     """顶栏/托盘那个「录屏」，以及录屏热键。录制中再按 = 停止。"""
     global _flow
     if not RECORDING_AVAILABLE:
         _mac_recording_notice()
+        return
+    if IS_MAC and check_screen_permission() is False:
+        _deny_capture_no_permission()
         return
     # 截图遮罩开着时按录屏键：先把那张收掉。两个全屏遮罩叠在一起，
     # 上面那个抢键盘、下面那个不响应，看起来就是「按了没反应」
@@ -266,10 +312,7 @@ def _open_overlay() -> None:
     # Mac 上没屏幕录制权限时抓屏只有桌面、其它窗口全丢。弹出来也是坏遮罩，
     # 不如在这儿拦住并说人话。初始化时已注册托盘授权入口，这里复用同一句提示。
     if IS_MAC and check_screen_permission() is False:
-        log("[capture] 无屏幕录制权限，拒绝弹出遮罩")
-        _api.status(_api.t(
-            "Screen Recording permission needed — grant it in System Settings "
-            "and restart the app (tray menu has the shortcut)"))
+        _deny_capture_no_permission()
         return
 
     # 托盘菜单/右键菜单还在屏幕上时立刻抓屏，菜单会被拍进去。先把事件跑完
@@ -503,7 +546,10 @@ def register(api) -> None:
 
     install_hotkeys()
     if IS_MAC and check_screen_permission() is False:
-        # macOS 不让代码弹权限框，只能给入口让用户自己点。授权后要重启 app。
+        # 启动就触发系统 TCC 授权框，别等用户点截图才发现没权限。
+        # register() 在事件循环 qapp.exec() 之前跑，直接调会被系统忽略，
+        # 延迟到事件循环转起来再请求。
+        QTimer.singleShot(1500, _startup_permission)
         api.tray_menu.add(
             lambda: api.t("Grant Screen Recording permission…"),
             _open_permissions,
@@ -511,7 +557,8 @@ def register(api) -> None:
             order=13,
         )
         _api.status(
-            _api.t("Screen Recording permission needed — see tray menu")
+            _api.t("Screen Recording permission needed — approve the system popup "
+                   "or see tray menu, then restart")
         )
     api.log(
         f"截图已就绪：{CFG.format_hotkey(*_hotkey_pair('hotkey', (CFG.MOD_ALT, 0x51)))}"

@@ -89,11 +89,45 @@ if __name__ == "__main__":
 '''
 
 
+def _hires_icon_source() -> Path:
+    """合成 1024px 高清图标源：透明兔子 logo 叠到粉色圆角底上。
+
+    assets/bibitu-256.png 只有 256px，icns 里的 512/1024 全靠放大，Dock 和
+     Finder 大图标下糊成一团。仓库里有 1024px 的透明 logo，叠回同款粉底
+     (#FFE8EE, 22% 圆角) 就是真高清源。没有透明 logo 时退回 256 那张。
+    """
+    from PySide6.QtCore import QRectF, Qt
+    from PySide6.QtGui import QColor, QImage, QPainter
+
+    fallback = ROOT / "assets" / "bibitu-256.png"
+    logo = ROOT / "assets" / "bibitu-logo-transparent.png"
+    out = WORK / "bibitu-hires.png"
+    if not logo.exists():
+        if not fallback.exists():
+            raise SystemExit(f"图标源不存在：{fallback}")
+        return fallback
+
+    size = 1024
+    src = QImage(str(logo))
+    if src.isNull():
+        return fallback
+    canvas = QImage(size, size, QImage.Format_ARGB32)
+    canvas.fill(Qt.transparent)
+    p = QPainter(canvas)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setBrush(QColor("#FFE8EE"))
+    p.setPen(Qt.NoPen)
+    p.drawRoundedRect(QRectF(0, 0, size, size), size * 0.22, size * 0.22)
+    scaled = src.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    p.drawImage((size - scaled.width()) // 2, (size - scaled.height()) // 2, scaled)
+    p.end()
+    canvas.save(str(out), "PNG")
+    return out
+
+
 def make_icns() -> Path:
-    """从 assets/bibitu-256.png 生成 .icns（用 macOS 自带 sips + iconutil）。"""
-    src = ROOT / "assets" / "bibitu-256.png"
-    if not src.exists():
-        raise SystemExit(f"图标源不存在：{src}")
+    """生成 .icns（macOS 自带 sips + iconutil），优先用 1024px 高清源。"""
+    src = _hires_icon_source()
     iconset = WORK / "bibitu.iconset"
     if iconset.exists():
         shutil.rmtree(iconset)
@@ -195,7 +229,37 @@ def build_one() -> Path:
         "adhoc 签名每次重打包授权会失效，重新勾一次即可。\n",
         encoding="utf-8",
     )
-    print(f"[done] {app}", flush=True)
+
+    # PyInstaller 签名发生在 BUNDLE 阶段，之后我们又往 Contents/MacOS 塞了
+    # plugins/lang/assets/data/README.txt —— 这些新增文件不在原来的签名记录
+    # 里，codesign --verify 会报 "a sealed resource is missing or invalid"，
+    # 真机上可能被 Gatekeeper 拦。所有文件就位后统一重签一次。
+    # 顺手把 manifest 的版本号写进 Info.plist（PyInstaller 默认写 0.0.0）。
+    plist = app / "Contents" / "Info.plist"
+    # PyInstaller 只生成 CFBundleShortVersionString，没有 CFBundleVersion。
+    # PlistBuddy 的 Set 遇到不存在的键会报错，先 Delete（可能不存在，忽略）
+    # 再 Add，两个键都保证就位。
+    for key in ("CFBundleShortVersionString", "CFBundleVersion"):
+        subprocess.run(
+            ["/usr/libexec/PlistBuddy", "-c", f"Delete :{key}", str(plist)],
+            capture_output=True,
+        )
+        subprocess.run(
+            ["/usr/libexec/PlistBuddy", "-c",
+             f"Add :{key} string {version}", str(plist)],
+            check=True, capture_output=True,
+        )
+    subprocess.run(
+        ["codesign", "--force", "--deep", "--sign", "-", str(app)],
+        check=True, capture_output=True,
+    )
+    verify = subprocess.run(
+        ["codesign", "--verify", "--deep", "--strict", str(app)],
+        capture_output=True, text=True,
+    )
+    if verify.returncode != 0:
+        raise SystemExit(f"重签后校验仍失败: {verify.stderr.strip()}")
+    print(f"[done] {app} (version {version}, adhoc 已重签)", flush=True)
     return app
 
 

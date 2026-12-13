@@ -464,6 +464,21 @@ def check_screen_permission():
         return None
 
 
+def request_screen_permission() -> None:
+    """触发 macOS 的屏幕录制授权框。
+
+    CGPreflightScreenCaptureAccess 只探测、不弹框；之前代码预检失败就 return，
+    App 从来没真正请求过，系统自然不会给授权提示。这个函数只在需要时调一次，
+    让 TCC 有机会把 Bibitu 列进「屏幕与系统音频录制」。用户点了允许后仍需重启
+    App（屏幕录制权限在进程启动时判定）。
+    """
+    try:
+        from Quartz import CGRequestScreenCaptureAccess
+        CGRequestScreenCaptureAccess()
+    except Exception:
+        pass
+
+
 def open_permission_settings() -> None:
     """打开「屏幕与系统音频录制」那一页。"""
     try:

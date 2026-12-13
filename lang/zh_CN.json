@@ -25,5 +25,13 @@
   "Cannot open settings": "打不开设置",
   "Only the shell is here — main window and tray": "当前只有主窗口和托盘骨架",
   "Choose a folder": "选择一个文件夹",
-  "Plugins failed": "插件加载失败"
+  "Plugins failed": "插件加载失败",
+  "Screen Recording permission needed": "需要屏幕录制权限",
+  "Open System Settings": "打开系统设置",
+  "Allow screen recording in the system popup, then quit and reopen Bibitu": "在系统弹窗里允许屏幕录制，然后退出并重新打开 Bibitu",
+  "Screen Recording permission needed — see tray menu": "需要屏幕录制权限——见托盘菜单",
+  "Screen Recording permission needed — approve the system popup or see tray menu, then restart": "需要屏幕录制权限——请在系统弹窗里允许或用托盘菜单授权，然后重启",
+  "Screen Recording was denied before — turn Bibitu on in System Settings, then restart": "之前拒绝过屏幕录制——去系统设置里打开 Bibitu，然后重启",
+  "Screen Recording permission needed — grant it in System Settings and restart the app (tray menu has the shortcut)": "需要屏幕录制权限——去系统设置开启并重启 app（托盘菜单有入口）",
+  "Enable Bibitu under Screen & System Audio Recording, then restart the app": "在「屏幕与系统音频录制」里勾选 Bibitu，然后重启 app"
 }

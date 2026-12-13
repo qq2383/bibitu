@@ -85,6 +85,8 @@ jobs:
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           name: ${{ inputs.tag || github.ref_name }}
+          # dev / rc / beta 这类带横杠的 tag 标成预发布，别抢了 Latest 的位置
+          prerelease: ${{ contains(github.ref_name, '-') || contains(inputs.tag, '-') }}
           files: artifacts/**/*.zip
           generate_release_notes: true
           fail_on_unmatched_files: true

@@ -49,7 +49,7 @@ One desktop tool for the whole capture-to-annotation workflow — on Windows and
 
 ## Run it
 
-The only hard dependency is PySide6 (`pip install pyside6`). `winsdk` is optional — without it only text extraction refuses to run.
+The only hard dependency is PySide6 (`pip install pyside6`). `winsdk` is optional — without it only text extraction refuses to run. On macOS, install `pyobjc-framework-Quartz pyobjc-framework-Cocoa` for window picking and permission probing; capture, hotkeys and recording call system frameworks directly and work without PyObjC.
 
 ```bat
 run.bat
@@ -76,7 +76,7 @@ Everything writable lives under `data/bibitu/`: `settings.json` (theme, language
 
 ## Status
 
-The shell, plugin system, `capture` and `media` plugins are in daily use on Windows. The macOS backend (hotkeys, window picking, full-screen capture, trash) is wired up but **has not been verified on real hardware yet**; recording and click-to-capture-a-window are Windows-only for now. Subtitles, audio-track switching and DRM are not implemented. [中文说明](README.zh-CN.md).
+The shell, plugin system, `capture` and `media` plugins are in daily use on Windows. On macOS, hotkeys, whole-window capture, screen recording, window picking and trash are wired up; window picking and permission probing require PyObjC. Subtitles, audio-track switching and DRM are not implemented. [中文说明](README.zh-CN.md).
 
 ## License
 

@@ -42,6 +42,7 @@ class RecordingFlow(QObject):
         self._prompt = None
         self._rec = None
         self._bar = None
+        self._region_frame = None
         self._rect = QRect()
         self._title = ""
         self._pending = False
@@ -87,6 +88,10 @@ class RecordingFlow(QObject):
     def _on_area(self, rect: QRect, title: str) -> None:
         self._rect = QRect(rect)
         self._title = title or ""
+        # 独立的录制区域框：遮罩收起后仍套在录制区外圈，一路显示到录制结束。
+        self._close_region_frame()
+        self._region_frame = recorder.RecordRegionFrame(rect)
+        self._region_frame.show()
         QTimer.singleShot(200, self._ask)
 
     def _on_overlay_closed(self) -> None:
@@ -101,6 +106,8 @@ class RecordingFlow(QObject):
         rect = QRect(self._rect)
         if rect.width() < 32 or rect.height() < 32:
             self._rect = QRect()
+            self._close_overlay()
+            self._close_region_frame()
             self.api.status(T("Selection too small to record"))
             self.on_finish(False)
             return
@@ -109,10 +116,14 @@ class RecordingFlow(QObject):
         self._prompt.start_requested.connect(self._begin)
         self._prompt.cancel_requested.connect(self._cancel)
         self._prompt.place(rect)
+        # 确认条已弹并置顶，现在才收遮罩：框一直显示到这一刻，中间没有裸屏空窗。
+        # _on_overlay_closed 看到 _rect 非空 + _prompt 非空，不会误报「取消」。
+        self._close_overlay()
 
     def _cancel(self) -> None:
         self._close_prompt()
         self._close_overlay()
+        self._close_region_frame()
         self._rect = QRect()
         log("[capture] 录屏取消（未开始）")
         self.api.status(T("Recording cancelled"))
@@ -134,6 +145,16 @@ class RecordingFlow(QObject):
         if ov is not None:
             try:
                 ov.close_overlay()
+            except Exception:
+                pass
+
+    def _close_region_frame(self) -> None:
+        f = self._region_frame
+        self._region_frame = None
+        if f is not None:
+            try:
+                f.hide()
+                f.deleteLater()
             except Exception:
                 pass
 
@@ -163,6 +184,8 @@ class RecordingFlow(QObject):
             self._rec = recorder.Recorder(self)
             self._rec.finished.connect(self._on_done)
             self._rec.failed.connect(self._on_failed)
+        # 边框窗保留到录制全程：它已用 setMask 挖空成只有一圈边框，选区内部
+        # 不占鼠标事件，用户仍能操作被录的那个程序。
         err = self._rec.start(rect, path)
         if err:
             log(f"[capture] 录屏无法开始: {err}")
@@ -182,6 +205,7 @@ class RecordingFlow(QObject):
 
     def _on_done(self, path: str, hit_limit: bool) -> None:
         self._close_bar()
+        self._close_region_frame()
         name = os.path.basename(path)
         try:
             mb = os.path.getsize(path) / 1048576.0
@@ -198,6 +222,7 @@ class RecordingFlow(QObject):
 
     def _on_failed(self, msg: str) -> None:
         self._close_bar()
+        self._close_region_frame()
         log(f"[capture] 录屏失败: {msg}")
         self.api.status(T("Recording failed: {err}").format(err=msg))
         self.on_finish(False)

@@ -263,6 +263,15 @@ def _on_done() -> None:
 
 def _open_overlay() -> None:
     global _overlay
+    # Mac 上没屏幕录制权限时抓屏只有桌面、其它窗口全丢。弹出来也是坏遮罩，
+    # 不如在这儿拦住并说人话。初始化时已注册托盘授权入口，这里复用同一句提示。
+    if IS_MAC and check_screen_permission() is False:
+        log("[capture] 无屏幕录制权限，拒绝弹出遮罩")
+        _api.status(_api.t(
+            "Screen Recording permission needed — grant it in System Settings "
+            "and restart the app (tray menu has the shortcut)"))
+        return
+
     # 托盘菜单/右键菜单还在屏幕上时立刻抓屏，菜单会被拍进去。先把事件跑完
     app = QApplication.instance()
     if app is not None:

@@ -49,7 +49,7 @@ Windows / macOS 桌面工具，一套流程走完「截取 → 标注」。</p>
 
 ## 跑起来
 
-唯一硬依赖是 PySide6（`pip install pyside6`）。`winsdk` 可选 —— 没有它只有取字功能用不了。
+唯一硬依赖是 PySide6（`pip install pyside6`）。`winsdk` 可选 —— 没有它只有取字功能用不了。macOS 上另装 `pyobjc-framework-Quartz pyobjc-framework-Cocoa` 才有窗口识别和权限探测；截图、热键、录屏本身走系统框架，不需要 PyObjC。
 
 ```bat
 run.bat
@@ -76,7 +76,7 @@ rem 产物：dist\release<N>\Bibitu\ 及对应 zip
 
 ## 状态
 
-壳、插件系统、`capture` 和 `media` 插件在 Windows 上日常使用。macOS 后端（热键、窗口识别、整屏截图、回收站）已接好但**还没在真机验证**；录屏和单击抓整窗目前只有 Windows 支持。字幕、多音轨切换、DRM 还没做。
+壳、插件系统、`capture` 和 `media` 插件在 Windows 上日常使用。macOS 上热键、整窗抓取、录屏、窗口识别和回收站已接好；窗口识别与权限探测需要 PyObjC。字幕、多音轨切换、DRM 还没做。
 
 ## 许可证
 

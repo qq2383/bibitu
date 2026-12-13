@@ -9,11 +9,11 @@
        这里负责翻成 Carbon 的修饰位。settings.py / plugin.py 不用改，
        Win 那边已验收的键位逻辑一行不动。
 
-已知限制（真机阶段再补）
-    · grab_window() 返回 None：Mac 上「单击选中整窗」会退化成在整屏底图上
-      框选那块区域。不硬写 ScreenCaptureKit 的异步抓窗 —— 没真机验证过的
-      block 回调代码不可信，宁可明确降级。
-    · make_grabber() 返回 None：Mac 录屏暂不注册入口。
+抓图走 CoreGraphics（纯 ctypes）：CGWindowListCreateImage 支持
+    · IncludingWindow 抓单窗完整内容（被挡住也抓自己的）
+    · OnScreenOnly + 矩形抓录屏区域，输出 top-down BGRA
+PyObjC 只负责窗口列表、前台标题和权限探测，缺失时这些都降级为空/None，
+但截图和录屏本身还能用。
 """
 
 from __future__ import annotations
@@ -21,7 +21,8 @@ from __future__ import annotations
 import ctypes
 import os
 
-from PySide6.QtCore import QAbstractNativeEventFilter, QFile
+from PySide6.QtCore import QAbstractNativeEventFilter, QFile, Qt
+from PySide6.QtGui import QImage
 
 # ---------------------------------------------------------------- 热键
 
@@ -80,9 +81,12 @@ def _carbon():
     if _CARBON is None:
         lib = ctypes.CDLL(
             "/System/Library/Frameworks/Carbon.framework/Carbon")
+        # 注意：macOS 的 RegisterEventHotKey 是 6 参数，倒数第二个是
+        # OptionBits inOptions（0 = 非独占）。漏掉它一律返回 -50 paramErr。
         lib.RegisterEventHotKey.argtypes = [
             ctypes.c_uint32, ctypes.c_uint32, _EventHotKeyID,
-            ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+            ctypes.c_void_p, ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_void_p)]
         lib.RegisterEventHotKey.restype = ctypes.c_int32
         lib.UnregisterEventHotKey.argtypes = [ctypes.c_void_p]
         lib.UnregisterEventHotKey.restype = ctypes.c_int32
@@ -181,7 +185,7 @@ def register(hk_id: int, mods: int, vk: int) -> bool:
         ref = ctypes.c_void_p()
         st = _carbon().RegisterEventHotKey(
             int(keycode), carbon_mods, hid,
-            _carbon().GetApplicationEventTarget(), ctypes.byref(ref))
+            _carbon().GetApplicationEventTarget(), 0, ctypes.byref(ref))
         if st != _NO_ERR:
             return False
         _REFS[int(hk_id)] = ref
@@ -198,6 +202,113 @@ def unregister(hk_id: int) -> None:
         _carbon().UnregisterEventHotKey(ref)
     except Exception:
         pass
+
+
+# ------------------------------------------------------- CoreGraphics 抓图
+# 窗口抓图和录屏抓帧都走 CGWindowListCreateImage，纯 ctypes：
+#   · 拿到的 buffer 就是 top-down BGRA，不用再翻一遍
+#   · 用 IncludingWindow 抓单窗时，窗口被别的窗口挡住也能拿到自己的内容
+# PyObjC 只用于窗口列表 / 前台标题 / 权限探测，不参与像素搬运。
+
+class _CGPoint(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+
+class _CGRect(ctypes.Structure):
+    _fields_ = [("origin", _CGPoint), ("size", _CGPoint)]
+
+
+_CG = None
+_CG_WINDOW_ON_SCREEN = 1
+_CG_WINDOW_ABOVE = 2
+_CG_WINDOW_BELOW = 4
+_CG_WINDOW_INCLUDING = 8
+_CG_IMAGE_IGNORE_FRAMING = 1
+_CG_PIXEL_BGRA = 8192 | 2      # kCGBitmapByteOrder32Little | AlphaPremultipliedFirst
+
+
+def _cg():
+    global _CG
+    if _CG is None:
+        try:
+            lib = ctypes.CDLL(
+                "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+            lib.CGWindowListCreateImage.argtypes = [
+                _CGRect, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32]
+            lib.CGWindowListCreateImage.restype = ctypes.c_void_p
+            lib.CGImageGetWidth.argtypes = [ctypes.c_void_p]
+            lib.CGImageGetWidth.restype = ctypes.c_size_t
+            lib.CGImageGetHeight.argtypes = [ctypes.c_void_p]
+            lib.CGImageGetHeight.restype = ctypes.c_size_t
+            lib.CGColorSpaceCreateDeviceRGB.restype = ctypes.c_void_p
+            lib.CGBitmapContextCreate.argtypes = [
+                ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t,
+                ctypes.c_size_t, ctypes.c_size_t, ctypes.c_void_p,
+                ctypes.c_uint32]
+            lib.CGBitmapContextCreate.restype = ctypes.c_void_p
+            lib.CGContextDrawImage.argtypes = [
+                ctypes.c_void_p, _CGRect, ctypes.c_void_p]
+            lib.CGBitmapContextGetData.argtypes = [ctypes.c_void_p]
+            lib.CGBitmapContextGetData.restype = ctypes.c_void_p
+            for name in ("CGContextRelease", "CGImageRelease",
+                         "CGColorSpaceRelease"):
+                getattr(lib, name).argtypes = [ctypes.c_void_p]
+            _CG = lib
+        except Exception:
+            return None
+    return _CG
+
+
+def _cgrect(x, y, w, h):
+    return _CGRect(_CGPoint(float(x), float(y)), _CGPoint(float(w), float(h)))
+
+
+def _cg_capture(rect, option, window_id):
+    """返回 (BGRA bytes, w, h)；失败 None。rect = (x, y, w, h) 物理像素。"""
+    lib = _cg()
+    if lib is None:
+        return None
+    img = lib.CGWindowListCreateImage(
+        _cgrect(*rect), option, int(window_id), _CG_IMAGE_IGNORE_FRAMING)
+    if not img:
+        return None
+    w, h = int(lib.CGImageGetWidth(img)), int(lib.CGImageGetHeight(img))
+    if w <= 0 or h <= 0:
+        lib.CGImageRelease(img)
+        return None
+    cs = lib.CGColorSpaceCreateDeviceRGB()
+    ctx = lib.CGBitmapContextCreate(
+        None, w, h, 8, w * 4, cs, _CG_PIXEL_BGRA)
+    if not ctx:
+        lib.CGColorSpaceRelease(cs)
+        lib.CGImageRelease(img)
+        return None
+    try:
+        lib.CGContextDrawImage(ctx, _cgrect(0, 0, w, h), img)
+        ptr = lib.CGBitmapContextGetData(ctx)
+        if not ptr:
+            return None
+        return ctypes.string_at(ptr, w * h * 4), w, h
+    finally:
+        lib.CGContextRelease(ctx)
+        lib.CGImageRelease(img)
+        lib.CGColorSpaceRelease(cs)
+
+
+def _dpr() -> float:
+    try:
+        from PySide6.QtGui import QGuiApplication
+        screen = QGuiApplication.primaryScreen()
+        return float(screen.devicePixelRatio()) if screen else 1.0
+    except Exception:
+        return 1.0
+
+
+def _scaled_bgra(buf, w, h, target_w, target_h):
+    img = QImage(buf, w, h, QImage.Format_ARGB32_Premultiplied)
+    img = img.scaled(target_w, target_h, Qt.IgnoreAspectRatio,
+                     Qt.SmoothTransformation)
+    return bytes(img.constBits())
 
 
 # ---------------------------------------------------------------- 窗口识别
@@ -228,6 +339,7 @@ def list_windows(exclude_pid=None, min_size=24):
     """
     out = []
     pid = int(exclude_pid) if exclude_pid is not None else None
+    dpr = _dpr()          # CGWindowBounds 是逻辑点，overlay/clip 要物理像素
     for w in _windows():
         try:
             if int(w.get("kCGWindowLayer") or 0) != 0:
@@ -236,11 +348,14 @@ def list_windows(exclude_pid=None, min_size=24):
             if pid is not None and owner_pid == pid:
                 continue
             b = w.get("kCGWindowBounds") or {}
-            x, y = float(b.get("X") or 0), float(b.get("Y") or 0)
-            cw, ch = float(b.get("Width") or 0), float(b.get("Height") or 0)
+            x = float(b.get("X") or 0) * dpr
+            y = float(b.get("Y") or 0) * dpr
+            cw = float(b.get("Width") or 0) * dpr
+            ch = float(b.get("Height") or 0) * dpr
             if cw < min_size or ch < min_size:
                 continue
-            rect = (int(x), int(y), int(x + cw), int(y + ch))
+            rect = (int(round(x)), int(round(y)),
+                    int(round(x + cw)), int(round(y + ch)))
             title = str(w.get("kCGWindowName") or "")
             owner = str(w.get("kCGWindowOwnerName") or "")
             out.append({
@@ -294,29 +409,57 @@ def foreground_title() -> str:
     return ""
 
 
-def grab_window(_handle, _max_px=8000):
-    """暂不支持单独抓窗口 —— 见文件头「已知限制」。"""
-    return None
+def grab_window(handle, max_px=8000):
+    """抓单个窗口的完整内容，返回 (buf, w, h, gwr)，失败 None。
+
+    buf 是 top-down BGRA；gwr 是物理像素矩形，和 winpick.grab_window 对齐。
+    IncludingWindow 让被遮挡的窗口也能抓到自己的内容。
+    """
+    # IncludingWindow 单独用会返回 NULL；必须配 OnScreenBelowWindow：
+    # 取「这扇窗 + 它下面的窗」，上面挡着它的窗就被排除 —— 正是要的效果。
+    dpr = _dpr()
+    gwr = (0, 0, 0, 0)
+    try:
+        for win in _windows():
+            if int(win.get("kCGWindowNumber") or 0) != int(handle):
+                continue
+            b = win.get("kCGWindowBounds") or {}
+            x, y = float(b.get("X") or 0) * dpr, float(b.get("Y") or 0) * dpr
+            cw, ch = float(b.get("Width") or 0) * dpr, float(b.get("Height") or 0) * dpr
+            gwr = (int(round(x)), int(round(y)),
+                   int(round(x + cw)), int(round(y + ch)))
+            break
+    except Exception:
+        pass
+    if gwr[2] <= gwr[0] or gwr[3] <= gwr[1]:
+        return None
+    res = _cg_capture(
+        (gwr[0], gwr[1], gwr[2] - gwr[0], gwr[3] - gwr[1]),
+        _CG_WINDOW_BELOW | _CG_WINDOW_INCLUDING, handle)
+    if not res:
+        return None
+    buf, w, h = res
+    if w > max_px or h > max_px:
+        scale = float(max_px) / max(w, h)
+        buf = _scaled_bgra(buf, w, h, max(1, int(w * scale)),
+                           max(1, int(h * scale)))
+        w, h = max(1, int(w * scale)), max(1, int(h * scale))
+    return buf, w, h, gwr
 
 
 # ---------------------------------------------------------------- 权限 / 回收站
 
 def check_screen_permission():
-    """True = 有屏幕录制权限，False = 没有，None = 探测不了（没装 pyobjc）。"""
+    """True = 有屏幕录制权限，False = 没有，None = 探测不了（没装 pyobjc）。
+
+    只信 CGPreflightScreenCaptureAccess。别再用 CGWindowListCreateImage 实抓兜底：
+    没权限时抓桌面层照样返回一张非空图，会把「没权限」误判成「有权限」，
+    结果就是弹一个只有桌面的坏遮罩、还不给任何提示 —— 正是用户踩过的坑。
+    preflight 才是 TCC 的权威答案。
+    """
     try:
         from Quartz import CGPreflightScreenCaptureAccess
-        granted = bool(CGPreflightScreenCaptureAccess())
-        if granted:
-            return True
-        # preflight 有假阴性（TCC 缓存滞后），再用一次 1x1 实抓兜底。
-        from Quartz import (
-            CGWindowListCreateImage, CGRectMake, kCGNullWindowID,
-            kCGWindowListOptionOnScreenOnly, kCGWindowImageBoundsIgnoreFraming,
-        )
-        img = CGWindowListCreateImage(
-            CGRectMake(0, 0, 1, 1), kCGWindowListOptionOnScreenOnly,
-            kCGNullWindowID, kCGWindowImageBoundsIgnoreFraming)
-        return img is not None
+        return bool(CGPreflightScreenCaptureAccess())
     except Exception:
         return None
 
@@ -341,9 +484,36 @@ def move_to_trash(path: str) -> bool:
         return False
 
 
-def make_grabber(_x, _y, _w, _h):
-    """Mac 录屏未适配 —— 返回 None，recorder.start() 会给出明确提示。"""
-    return None
+class _Grabber:
+    """录屏抓帧。入参是逻辑像素，CoreGraphics 要物理像素，出帧回到逻辑尺寸。"""
+
+    def __init__(self, x, y, w, h):
+        self.w, self.h = int(w), int(h)
+        self.size = self.w * self.h * 4
+        dpr = _dpr()
+        self.rect = (int(round(x * dpr)), int(round(y * dpr)),
+                     int(round(w * dpr)), int(round(h * dpr)))
+
+    def grab(self) -> bytes:
+        res = _cg_capture(self.rect, _CG_WINDOW_ON_SCREEN, 0)
+        if not res:
+            return b"\x00" * self.size
+        buf, w, h = res
+        if (w, h) == (self.w, self.h):
+            return buf
+        return _scaled_bgra(buf, w, h, self.w, self.h)
+
+    def close(self):
+        pass
 
 
-RECORDING_AVAILABLE = False
+def make_grabber(x, y, w, h):
+    if _cg() is None:
+        return None
+    try:
+        return _Grabber(x, y, w, h)
+    except Exception:
+        return None
+
+
+RECORDING_AVAILABLE = _cg() is not None

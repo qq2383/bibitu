@@ -517,6 +517,8 @@ class Overlay(AnnoEditor):
         中间那几层（文字框、色板、取字层、选中的标注）先各收一层 ——
         跟 Esc 是同一套分级，省得右键按下去人没了。
         """
+        if self.state == "done":
+            return
         if getattr(self, "le", None) is not None:
             self._commit_text()
             return
@@ -754,6 +756,10 @@ class Overlay(AnnoEditor):
 
     # ---------- 键盘（截图特有的 Esc / 方向键挪选区，其余交给 editor）
     def keyPressEvent(self, e):
+        # 录制框已交出去、正等确认条：这 200ms 里 Esc 不该收遮罩（会让框
+        # 提前消失，且确认条照弹 = 状态错乱）。取消走确认条自己的 Esc。
+        if self.state == "done":
+            return
         k = e.key()
         mod = e.modifiers()
 
@@ -858,14 +864,17 @@ class Overlay(AnnoEditor):
         self.close_overlay()
 
     def _handoff_record(self):
-        """录制模式：框完就交差 —— 不进标注状态，不存图，直接收起遮罩。
+        """录制模式：框完就交差 —— 不进标注状态、不存图。
 
-        顺序不能反：先把矩形交出去，再 close_overlay（它会发 finished，
-        宿主据此把遮罩对象置空）。反过来就没人知道录哪块了。
+        顺序不能反：先发矩形，宿主才拿得到录哪块。
+
+        这里**不立刻 close_overlay**：框是画在遮罩上的，一收遮罩框就没了，
+        而确认条要等 200ms（Windows 等桌面还原）才弹，中间是裸屏空窗。
+        保持遮罩显示 = 框一直在，等确认条弹出就位后由宿主收遮罩。
+        done 态会忽略 Esc / 右键，这两个键交给确认条处理。
         """
         self.state = "done"
         self.area_selected.emit(QRect(self.selection), self.shot_title)
-        self.close_overlay()
 
     def copy_and_close(self):
         self.on_bar_copy()

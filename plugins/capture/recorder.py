@@ -34,7 +34,8 @@ import os
 
 from PySide6.QtCore import (QElapsedTimer, QObject, QPoint, QRect, QRectF,
                             QSize, Qt, QTimer, QUrl, Signal)
-from PySide6.QtGui import (QColor, QFont, QGuiApplication, QPainter, QPen)
+from PySide6.QtGui import (QColor, QFont, QGuiApplication, QPainter, QPen,
+                            QRegion)
 from PySide6.QtWidgets import (QHBoxLayout, QLabel, QPushButton, QSizePolicy,
                                QWidget)
 from PySide6.QtMultimedia import (QMediaCaptureSession, QMediaFormat,
@@ -46,6 +47,69 @@ from .platform_backend import make_grabber
 
 # GDI 抓帧实现在 win_grabber.py（原样搬来）；平台路由在 platform_backend.py。
 # Mac 上 make_grabber() 返回 None，录屏入口不注册。
+
+
+def _keep_visible_when_app_inactive(widget):
+    """macOS: Qt.Tool 窗实际是 NSPanel，默认 hidesOnDeactivate=1 —— app 一失活
+    就被系统隐藏。录制时用户要点框内其它程序操作，Bibitu 立刻失活，边框窗和
+    控制条就跟着消失（连「停止」都点不到）。这里把该属性关掉。
+
+    PyObjC 是可选依赖，没装就跳过（退化成原行为，不崩）。Windows 上下面是
+    QWidget 而不是 NSPanel，hasattr 判断后自然 no-op。
+    """
+    try:
+        import objc
+        view = objc.objc_object(c_void_p=int(widget.winId()))
+        ns = view.window()
+        if ns is not None and hasattr(ns, "setHidesOnDeactivate_"):
+            ns.setHidesOnDeactivate_(False)
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------- 录制区域边框
+class RecordRegionFrame(QWidget):
+    """录制期间一直套在录制区域外圈的那道蓝框。
+
+    框选时框画在遮罩上，但遮罩一收框就没了。这个独立窗口全屏透明、鼠标穿透，
+    只画一圈边框，从框选完成一直显示到录制结束 —— 遮罩收起后框仍在。
+    WA_TransparentForMouseEvents 保证它不吃确认条/控制条的点击。
+    """
+
+    def __init__(self, rect: QRect):
+        super().__init__()
+        self._rect = QRect(rect)
+        self.setWindowFlags(
+            Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
+            | Qt.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        # 跟 RecordBar 一样：别在 show() 时抢焦点。之前漏了这个，全屏置顶窗
+        # 一 show 就成了 key window，整屏像被锁住，控制条也点不到。
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        # 只占选区那一块，不再铺满整屏 —— 全屏置顶窗在 macOS 上更容易抢事件。
+        self.setGeometry(self._rect.adjusted(-2, -2, 2, 2))
+        # 关键：把窗口挖空成只剩外圈边框。WA_TransparentForMouseEvents 在
+        # macOS 的置顶 Tool 窗上不可靠（整块盖住选区时会吃掉里面的点击和键盘），
+        # setMask 让中间区域在 Qt 层根本不命中，鼠标/键盘落到下面的程序。
+        outer = QRegion(self.rect())
+        inner = QRegion(self.rect().adjusted(4, 4, -4, -4))
+        self.setMask(outer.subtracted(inner))
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        # NSPanel 默认 app 失活即隐藏 —— 用户点框内其它程序时框会消失。
+        _keep_visible_when_app_inactive(self)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        # 细蓝框 + 半透明淡蓝底，既不挡画面又能看清边界（Mac 上纯 1px 线太淡）
+        p.setPen(QPen(QColor("#4C6FFF"), 2))
+        p.setBrush(QColor(76, 111, 255, 18))
+        # 窗口现在只覆盖选区，画的是相对坐标（留 3px 给 2px 描边）。
+        p.drawRect(QRectF(self.rect()).adjusted(3, 3, -3, -3))
+        p.end()
 
 
 # ---------------------------------------------------------------- 录制器
@@ -307,6 +371,9 @@ class RecordBar(QWidget):
         """)
         self.btn.setGeometry(0, 0, 76, 30)
 
+        # 补上不抢焦点的标志：跟边框窗一样，别在 show 时成为 key window。
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+
         self._blink_timer = QTimer(self)
         self._blink_timer.setInterval(600)
         self._blink_timer.timeout.connect(self._on_blink)
@@ -321,6 +388,10 @@ class RecordBar(QWidget):
     def _on_blink(self):
         self._blink = not self._blink
         self.update()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        _keep_visible_when_app_inactive(self)
 
     # ---- 画
     def paintEvent(self, _e):
@@ -465,6 +536,10 @@ class RecordPrompt(QWidget):
             self._cancel()
         else:
             super().keyPressEvent(e)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        _keep_visible_when_app_inactive(self)
 
     def paintEvent(self, _e):
         p = QPainter(self)

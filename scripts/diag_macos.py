@@ -78,16 +78,18 @@ if lib is not None:
     print("  InstallEventHandler OSStatus =", st, "(0 = 成功)")
 
     # 逐组测试 RegisterEventHotKey 的原始返回值
-    lib.RegisterEventHotKey.argtypes = [
-        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
-        ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
-    lib.RegisterEventHotKey.restype = ctypes.c_int32
-    lib.UnregisterEventHotKey.argtypes = [ctypes.c_void_p]
-    lib.UnregisterEventHotKey.restype = ctypes.c_int32
-
     class _EventHotKeyID(ctypes.Structure):
         _fields_ = [("signature", ctypes.c_uint32),
                     ("id", ctypes.c_uint32)]
+
+    # 第 5 个参数是 OptionBits inOptions，漏掉它一律返回 -50 paramErr
+    lib.RegisterEventHotKey.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint32, _EventHotKeyID,
+        ctypes.c_void_p, ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_void_p)]
+    lib.RegisterEventHotKey.restype = ctypes.c_int32
+    lib.UnregisterEventHotKey.argtypes = [ctypes.c_void_p]
+    lib.UnregisterEventHotKey.restype = ctypes.c_int32
 
     # 修饰位（Carbon）：Cmd=0x0100 Shift=0x0200 Alt/Option=0x0800 Ctrl=0x1000
     CMD, SHIFT, ALT, CTRL = 0x0100, 0x0200, 0x0800, 0x1000
@@ -105,7 +107,7 @@ if lib is not None:
     for label, mods, key in combos:
         hid = _EventHotKeyID(0x42494249, 0x4449)  # 'BIBI' + id
         ref = ctypes.c_void_p()
-        st = lib.RegisterEventHotKey(key, mods, hid, target, ctypes.byref(ref))
+        st = lib.RegisterEventHotKey(key, mods, hid, target, 0, ctypes.byref(ref))
         print(f"  {label:26s} -> OSStatus {st}")
         if st == 0:
             lib.UnregisterEventHotKey(ref)

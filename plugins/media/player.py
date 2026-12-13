@@ -303,6 +303,9 @@ class PlayerWindow(QWidget):
             self._volume = DEFAULT_VOL
         if not (0 <= self._volume <= 100):
             self._volume = DEFAULT_VOL
+        # 静音前的音量：静音时滑条归零，取消静音回到这里。程序化归零不写盘，
+        # self._volume 始终是「用户真正设定的音量」，下次启动不会被静音带成 0。
+        self._pre_mute_volume = self._volume if self._volume > 0 else DEFAULT_VOL
         # 侧栏每次启动都展开。以前会把收起状态写盘，结果下次打开「列表没了」，
         # 还得找按钮——底部那个按钮本来就是临时切一下用的，不该跨进程记住。
         self._panel_open = True
@@ -613,9 +616,14 @@ class PlayerWindow(QWidget):
             self.btn_grab.clicked.connect(self.take_frame)
             h.addWidget(self.btn_grab)
 
-        self.btn_vol = self._btn(icons.volume_icon(), T("Mute (M)"))
+        # 喇叭和音量条打成一组、间距压到 2px（其余按钮仍是 8px）——
+        # 这俩是一件事的两半，挨紧了才看得出是「音量」，分开摆像两个控件
+        vol_box = QHBoxLayout()
+        vol_box.setContentsMargins(0, 0, 0, 0)
+        vol_box.setSpacing(2)
+        self.btn_vol = self._btn(icons.volume_icon(self._icol()), T("Mute (M)"))
         self.btn_vol.clicked.connect(self.toggle_mute)
-        h.addWidget(self.btn_vol)
+        vol_box.addWidget(self.btn_vol)
 
         self.vol = QSlider(Qt.Horizontal, bar)
         self.vol.setObjectName("vvol")
@@ -624,7 +632,8 @@ class PlayerWindow(QWidget):
         self.vol.setValue(self._volume)
         self.vol.setFocusPolicy(Qt.NoFocus)
         self.vol.valueChanged.connect(self._set_volume)
-        h.addWidget(self.vol)
+        vol_box.addWidget(self.vol)
+        h.addLayout(vol_box)
 
         self.btn_fs = self._btn(icons.fullscreen_icon(), T("Full screen (F)"))
         self.btn_fs.clicked.connect(self.toggle_full)
@@ -1401,22 +1410,48 @@ class PlayerWindow(QWidget):
         else:
             self.set_paths([url], 0)
 
-    def toggle_mute(self) -> None:
-        muted = not self.audio.isMuted()
-        self.audio.setMuted(muted)
-        self.btn_vol.setIcon(icons.volume_icon("#E6E6F0", muted))
+    def _sync_vol_icon(self) -> None:
+        """按当前静音态重画喇叭图标和提示。切主题也走这儿，颜色跟着主题走。"""
+        muted = self.audio.isMuted()
+        self.btn_vol.setIcon(icons.volume_icon(self._icol(), muted))
         self.btn_vol.setToolTip(T("Unmute (M)") if muted else T("Mute (M)"))
 
-    def _set_volume(self, v: int) -> None:
-        self.audio.setVolume(v / 100.0)
-        # 拖到 0 顺手静音图标，拉回来还原（和系统音量条的直觉一致）
-        if v == 0 and not self.audio.isMuted():
+    def _set_slider(self, v: int) -> None:
+        """程序化设滑条：屏蔽 valueChanged，免得归零/还原被当成用户拖动写盘。"""
+        blocked = self.vol.blockSignals(True)
+        try:
+            self.vol.setValue(v)
+        finally:
+            self.vol.blockSignals(blocked)
+
+    def toggle_mute(self) -> None:
+        if not self.audio.isMuted():
+            # 静音：记住当前音量，滑条归零（只动显示，音量值先不写盘）
+            if self.vol.value() > 0:
+                self._pre_mute_volume = self.vol.value()
             self.audio.setMuted(True)
-            self.btn_vol.setIcon(icons.volume_icon("#E6E6F0", True))
-        elif v > 0 and self.audio.isMuted():
+            self._set_slider(0)
+        else:
+            # 取消静音：滑条回到静音前的音量
             self.audio.setMuted(False)
-            self.btn_vol.setIcon(icons.volume_icon("#E6E6F0", False))
-        if v != self._volume:
+            self.audio.setVolume(self._pre_mute_volume / 100.0)
+            self._set_slider(self._pre_mute_volume)
+        self._sync_vol_icon()
+
+    def _set_volume(self, v: int) -> None:
+        # 用户手动拖动滑条（程序化设值走 _set_slider，信号被挡，不会进来）
+        self.audio.setVolume(v / 100.0)
+        if v == 0:
+            if not self.audio.isMuted():
+                self.audio.setMuted(True)
+        else:
+            self._pre_mute_volume = v
+            if self.audio.isMuted():
+                self.audio.setMuted(False)
+        self._sync_vol_icon()
+        # v=0 是静音态（可能是用户拖到底），不写盘 —— 否则下次启动音量成了 0。
+        # 真正设定值是最后一次 >0 的拖动，已经存在 _volume。
+        if v > 0 and v != self._volume:
             self._volume = v
             S.update(player_volume=v)
 
@@ -1750,22 +1785,27 @@ class PlayerWindow(QWidget):
     def _current_image(self):
         """当前画面的 QImage；还没有画面就 None。
 
-        优先用 _on_frame 缓存的那份 —— Mac 上 sink 播完就清空，实时读会拿到
-        失效帧。缓存没有（老 Qt 无 sink）再退回实时读，兼顾 Windows 原行为。
+        **sink 优先，缓存兜底** —— 顺序不能反：
+        - Windows 的 sink 一直有帧，实时读到的就是屏幕上那一帧（缓存那份被
+          100ms 节流堵过，比画面最多旧约 3 帧，取帧对不上标注点）；
+        - Mac 上 sink 暂停/播完会清空，videoFrame() 的 isValid() 变 False，
+          这时才落回缓存那份。
         """
         if not self._fresh:
             return None
+        f = None
+        if self._sink is not None:
+            try:
+                f = self._sink.videoFrame()
+            except Exception:
+                f = None
+        if f is not None and f.isValid():
+            img = f.toImage()
+            if not img.isNull():
+                return img
         if self._frame_cache is not None and not self._frame_cache.isNull():
             return self._frame_cache
-        if self._sink is None:
-            return None
-        try:
-            f = self._sink.videoFrame()
-        except Exception:
-            return None
-        if f is None or not f.isValid():
-            return None
-        return f.toImage()
+        return None
 
     def _read_rate(self) -> None:
         """帧率只能从元数据读：QVideoFrame.streamFrameRate() 实测返回 0。"""
@@ -1952,6 +1992,9 @@ class PlayerWindow(QWidget):
             )
         if getattr(self, "btn_look", None) is not None:
             self.btn_look.setIcon(gear_icon(p.icon, 18))
+        # 喇叭图标跟着主题重画，且保留当前静音态（叉 / 声波）
+        if getattr(self, "btn_vol", None) is not None:
+            self._sync_vol_icon()
         if getattr(self, "slider", None) is not None:
             from core import theme as th
 
@@ -2242,7 +2285,9 @@ class PlayerWindow(QWidget):
 
         加外观按钮后按钮总宽逼近 700px，1000px 窗口列表一占就把进度条
         挤到 40px —— 已播那截整个被手柄盖住，等于进度条废了。逐帧有
-        `,` / `.` 快捷键、音量有 M 静音，窄窗时收起来不丢功能。
+        `,` / `.` 快捷键，窄窗时收起不丢功能。
+        音量条不收：静音按钮只能开关声，不能调大小，收了就等于没法调音量。
+        窄窗时把音量条缩短，占的那点宽度让给进度条。
         """
         if self.bar is None:
             return
@@ -2256,7 +2301,9 @@ class PlayerWindow(QWidget):
             if b is not None:
                 b.setVisible(not tight)
         if getattr(self, "vol", None) is not None:
-            self.vol.setVisible(not tight)
+            # 不隐藏，只缩短；任何宽度下都留着可拖的音量条
+            self.vol.setVisible(True)
+            self.vol.setFixedWidth(34 if tight else 64)
 
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)

@@ -109,11 +109,10 @@ def volume_icon(color: str = "#E6E6F0", muted: bool = False) -> QIcon:
         QPointF(3.2, 7.2), QPointF(5.6, 7.2), QPointF(8.6, 4.0),
         QPointF(8.6, 14.0), QPointF(5.6, 10.8), QPointF(3.2, 10.8),
     ]))
-    pen = p.pen()
-    pen.setWidthF(1.8)
-    pen.setColor(QColor(color))
-    pen.setCapStyle(Qt.RoundCap)
-    p.setPen(pen)
+    # 喇叭本体用 NoPen 画的；这里不能再从 p.pen() 取笔 —— 取回的还是
+    # NoPen，声波/静音叉会整个画不出来（切静音看不出变化就是这个原因）。
+    # 直接造一支新笔。
+    p.setPen(QPen(QColor(color), 1.8, Qt.SolidLine, Qt.RoundCap))
     p.setBrush(Qt.NoBrush)
     if muted:
         p.drawLine(QPointF(11.2, 6.6), QPointF(15.4, 11.4))

@@ -1,0 +1,222 @@
+"""macOS 打包（PyInstaller → 单个 Bibitu.app）。
+
+必须在 macOS 上跑：PyInstaller 不支持交叉打包，Windows / Linux 上跑不了。
+
+产出（每次挑一个比现有 release<N> 更大的空目录，不覆盖旧产物）：
+    dist/release<N>/Bibitu.app
+
+用法（Mac 上）：
+    python3.12 -m pip install pyinstaller PySide6 pyobjc
+    python3.12 scripts/build_macos.py
+
+测试阶段用 adhoc 签名即可。TCC 屏幕权限按 bundle id 记，adhoc 的 cdhash
+每次构建都变，改一次代码重打一次包就要重新授权 —— 正式发版要 Developer ID
+签名 + 公证，且 bundle id 从头到尾不能变（见下方 BUNDLE_ID）。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+WORK = ROOT / "build" / "macos"
+DIST = ROOT / "dist" / "release"
+
+APP_SLUG = "bibitu"
+APP_NAME = "Bibitu"
+BUNDLE_ID = "com.qq2383.bibitu"
+
+# 插件/语言包是运行时按路径加载的，静态分析看不到；PyObjC 也是懒加载
+HIDDEN = (
+    "asyncio",
+    "socketserver",
+    "http.server",
+    "tempfile",
+    "threading",
+    # mac_backend.py 里都是函数内 import，PyInstaller 扫不到
+    "Quartz",
+    "AppKit",
+    "Foundation",
+    "objc",
+    *tuple(f"core.{p.stem}" for p in sorted((ROOT / "core").glob("*.py"))
+           if p.stem != "__init__"),
+    "PySide6.QtCore",
+    "PySide6.QtGui",
+    "PySide6.QtWidgets",
+    "PySide6.QtNetwork",
+    "PySide6.QtMultimedia",
+    "PySide6.QtMultimediaWidgets",
+    "PySide6.QtSvg",
+    "PySide6.QtSvgWidgets",
+)
+
+# Windows 专属依赖，Mac 上装不了也不该打进去
+EXCLUDE = (
+    "tkinter",
+    "matplotlib",
+    "numpy",
+    "PIL",
+    "pytest",
+    "IPython",
+    "jupyter",
+    "winsdk",
+    "ctypes.wintypes",
+)
+
+
+def entry_code(slug: str) -> str:
+    return f'''"""自动生成，勿改。build_macos.py 生成。"""
+import os
+import sys
+
+if getattr(sys, "frozen", False):
+    ROOT = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
+else:
+    ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from core.boot import run
+
+if __name__ == "__main__":
+    sys.exit(run(os.path.join(ROOT, "apps", "{slug}", "manifest.json")))
+'''
+
+
+def make_icns() -> Path:
+    """从 assets/bibitu-256.png 生成 .icns（用 macOS 自带 sips + iconutil）。"""
+    src = ROOT / "assets" / "bibitu-256.png"
+    if not src.exists():
+        raise SystemExit(f"图标源不存在：{src}")
+    iconset = WORK / "bibitu.iconset"
+    if iconset.exists():
+        shutil.rmtree(iconset)
+    iconset.mkdir(parents=True, exist_ok=True)
+
+    for n in (16, 32, 128, 256, 512):
+        for scale in (1, 2):
+            px = n * scale
+            name = f"icon_{n}x{n}{'@2x' if scale == 2 else ''}.png"
+            subprocess.run(
+                ["sips", "-z", str(px), str(px), str(src), "--out",
+                 str(iconset / name)],
+                check=True, capture_output=True,
+            )
+    icns = WORK / "bibitu.icns"
+    subprocess.run(
+        ["iconutil", "-c", "icns", str(iconset), "-o", str(icns)],
+        check=True, capture_output=True,
+    )
+    return icns
+
+
+def add_data(src: Path, dst: str) -> str:
+    return f"{src}{os.pathsep}{dst}"
+
+
+def build_one() -> Path:
+    manifest = ROOT / "apps" / APP_SLUG / "manifest.json"
+    meta = json.loads(manifest.read_text(encoding="utf-8"))
+    version = meta["version"]
+
+    work = WORK / APP_SLUG
+    spec_dir = work / "spec"
+    for d in (WORK, work, spec_dir):
+        d.mkdir(parents=True, exist_ok=True)
+
+    entry = work / f"entry_{APP_SLUG}.py"
+    entry.write_text(entry_code(APP_SLUG), encoding="utf-8")
+    icns = make_icns()
+
+    args = [
+        "--noconfirm",
+        "--clean",
+        "--windowed",
+        "--name", APP_NAME,
+        "--icon", str(icns),
+        "--osx-bundle-identifier", BUNDLE_ID,
+        "--distpath", str(DIST),
+        "--workpath", str(work / "pyinstaller"),
+        "--specpath", str(spec_dir),
+        "--paths", str(ROOT),
+    ]
+    for mod in HIDDEN:
+        args += ["--hidden-import", mod]
+    for mod in EXCLUDE:
+        args += ["--exclude-module", mod]
+
+    for src, dst in (
+        (ROOT / "apps" / APP_SLUG / "manifest.json", f"apps{os.sep}{APP_SLUG}"),
+        (ROOT / "lang", "lang"),
+        (ROOT / "assets", "assets"),
+        (ROOT / "plugins", "plugins"),
+    ):
+        args += ["--add-data", add_data(src, dst)]
+
+    args.append(str(entry))
+
+    from PyInstaller.__main__ import run as pyinstaller_run
+
+    print(f"\n=== build {APP_NAME} {version} (macOS) ===", flush=True)
+    pyinstaller_run(args)
+
+    app = DIST / f"{APP_NAME}.app"
+    if not app.exists():
+        raise SystemExit(f"打包没产出 {app}，看上面的 PyInstaller 报错")
+
+    # core.paths.APP_DIR = sys.executable 所在目录 = Contents/MacOS
+    # 插件 / 语言包必须落在那儿才能被运行时扫到（_MEIPASS 里那份不够）
+    macos = app / "Contents" / "MacOS"
+    for name in ("plugins", "lang", "assets"):
+        dst = macos / name
+        if dst.exists():
+            shutil.rmtree(dst)
+        shutil.copytree(
+            ROOT / name, dst,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
+    app_res = macos / "apps" / APP_SLUG
+    app_res.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / "apps" / APP_SLUG / "manifest.json", app_res / "manifest.json")
+
+    # 可写目录留空壳，首次启动自动建
+    (macos / "data").mkdir(exist_ok=True)
+
+    (macos / "README.txt").write_text(
+        f"{meta['name']} {version} (macOS)\n\n"
+        "首次截图会要「屏幕与系统音频录制」权限，去系统设置勾上后必须重启 app。\n"
+        "配置 / 日志在 Bibitu.app/Contents/MacOS/data/ 下。\n"
+        "adhoc 签名每次重打包授权会失效，重新勾一次即可。\n",
+        encoding="utf-8",
+    )
+    print(f"[done] {app}", flush=True)
+    return app
+
+
+def _fresh_dist() -> Path:
+    nums = []
+    for p in (ROOT / "dist").glob("release*"):
+        if p.is_dir() and p.name[len("release"):].isdigit():
+            nums.append(int(p.name[len("release"):]))
+    return ROOT / "dist" / f"release{max(nums, default=0) + 1}"
+
+
+def main() -> int:
+    global DIST
+    if sys.platform != "darwin":
+        raise SystemExit("Mac 打包只能在 macOS 上跑（PyInstaller 不支持交叉打包）")
+    DIST = _fresh_dist()
+    print(f"[out] {DIST}", flush=True)
+    DIST.mkdir(parents=True, exist_ok=True)
+    build_one()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

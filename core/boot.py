@@ -59,7 +59,11 @@ def run(manifest_path: str) -> int:
     qapp = QApplication(sys.argv)
     qapp.setApplicationName(CFG.name)
     qapp.setApplicationVersion(CFG.version)
-    qapp.setWindowIcon(app_icon())
+    # macOS 上窗口图标 = 程序坞图标，PySide6 会把它写进
+    # NSApplication.applicationIconImage，直接顶掉 bundle 里 1024 全档的 .icns，
+    # 换成 assets 里最大只有 256 的 ico —— Dock 缩放插值后就发虚。所以 mac 不设。
+    if sys.platform != "darwin":
+        qapp.setWindowIcon(app_icon())
 
     # 关窗只是收进托盘（或由 closeEvent 自己决定退出），不能因此杀掉进程
     qapp.setQuitOnLastWindowClosed(False)

@@ -89,73 +89,70 @@ if __name__ == "__main__":
 '''
 
 
-def _hires_icon_source() -> Path:
-    """合成 1024px 高清图标源：透明兔子 logo 叠到粉色圆角底上。
+ICON_BG = "#E78BA0"
+ICO_SIZES = (16, 20, 24, 32, 40, 48, 64, 96, 128, 256)
 
-    assets/bibitu-256.png 只有 256px，icns 里的 512/1024 全靠放大，Dock 和
-     Finder 大图标下糊成一团。仓库里有 1024px 的透明 logo，叠回粉底就是真
-     高清源。没有透明 logo 时退回 256 那张。
 
-    小尺寸（Dock 32px）下发虚的根因是白兔叠浅粉底对比度太低。这里做两件事：
-      · 粉底从 #FFE8EE 加深到 #FFD0DE
-      · 给白兔描一圈深粉边（剪影八方向微偏移铺边，再把原兔子叠回）
-    这样 32px 下轮廓立得住，大尺寸也不突兀。
+def _draw_app_icon(size: int):
+    """按**目标像素尺寸**原生绘制图标：极简白兔剪影 + 深粉圆角底。
+
+    细节越多、小尺寸越脏。按 Apple HIG「最少形状 + 清晰边缘」：深粉底 +
+    白兔剪影 + 两只黑眼 + 粉鼻。
+
+    关键：每一档都直接按目标分辨率画，不从 1024 缩。原来的做法是 sips 把
+    1024 双三次缩到 16/32/64/128，白兔边缘被插值成渐变，Dock 在 1x 屏上取
+    的就是这几档，看起来就是糊的。直接画，边缘是抗锯齿而不是重采样。
     """
-    from PySide6.QtCore import QRectF, Qt
+    from PySide6.QtCore import QPointF, QRectF, Qt
     from PySide6.QtGui import QColor, QImage, QPainter
 
-    fallback = ROOT / "assets" / "bibitu-256.png"
-    logo = ROOT / "assets" / "bibitu-logo-transparent.png"
-    out = WORK / "bibitu-hires.png"
-    if not logo.exists():
-        if not fallback.exists():
-            raise SystemExit(f"图标源不存在：{fallback}")
-        return fallback
-
-    size = 1024
-    src = QImage(str(logo))
-    if src.isNull():
-        return fallback
-    scaled = src.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-    ox, oy = (size - scaled.width()) // 2, (size - scaled.height()) // 2
-
-    # 兔子剪影：保留原 alpha，把像素全染成描边色
-    stroke = QImage(scaled.size(), QImage.Format_ARGB32)
-    stroke.fill(Qt.transparent)
-    sp = QPainter(stroke)
-    sp.drawImage(0, 0, scaled)
-    sp.setCompositionMode(QPainter.CompositionMode_SourceIn)
-    sp.fillRect(stroke.rect(), QColor("#C9788F"))
-    sp.end()
-
+    s = size / 1024.0
     canvas = QImage(size, size, QImage.Format_ARGB32)
     canvas.fill(Qt.transparent)
     p = QPainter(canvas)
     p.setRenderHint(QPainter.Antialiasing, True)
-    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
-    p.setBrush(QColor("#FFD0DE"))
+
+    def ellipse(cx, cy, w, h, color):
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawEllipse(QRectF((cx - w / 2) * s, (cy - h / 2) * s, w * s, h * s))
+
+    def tilted_ellipse(cx, cy, w, h, deg, color):
+        p.save()
+        p.translate(QPointF(cx * s, cy * s))
+        p.rotate(deg)
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawEllipse(QRectF(-w * s / 2, -h * s / 2, w * s, h * s))
+        p.restore()
+
+    # 深粉圆角底（全幅不透明；icns 路径系统不自动加圆角，得自己画）
+    p.setBrush(QColor(ICON_BG))
     p.setPen(Qt.NoPen)
     p.drawRoundedRect(QRectF(0, 0, size, size), size * 0.22, size * 0.22)
 
-    # 八方向偏移铺出描边环：正交 off、斜向 off*0.707，宽度均匀。
-    # off=22 @1024 → 32px 下约 0.7px，刚好够立住轮廓。
-    off = 22
-    diag = 16
-    for dx, dy in (
-        (off, 0), (-off, 0), (0, off), (0, -off),
-        (diag, diag), (diag, -diag), (-diag, diag), (-diag, -diag),
-    ):
-        p.drawImage(ox + dx, oy + dy, stroke)
-    p.drawImage(ox, oy, scaled)   # 原兔子叠回中心，描边只在边缘露出来
+    tilted_ellipse(360, 285, 195, 430, -12, "#FFFFFF")   # 左耳
+    tilted_ellipse(664, 285, 195, 430, 12, "#FFFFFF")    # 右耳
+    ellipse(512, 655, 780, 610, "#FFFFFF")                # 头
+    ellipse(385, 620, 110, 130, "#1A1A1A")                # 左眼（无高光）
+    ellipse(639, 620, 110, 130, "#1A1A1A")                # 右眼
+    ellipse(512, 730, 62, 46, ICON_BG)                    # 粉鼻（用圆点代替三角）
+
     p.end()
+    return canvas
+
+
+def _hires_icon_source() -> Path:
+    """1024 源图，给 icns / 文档 / 未来缩放用。"""
     WORK.mkdir(parents=True, exist_ok=True)
-    canvas.save(str(out), "PNG")
+    out = WORK / "bibitu-hires.png"
+    _draw_app_icon(1024).save(str(out), "PNG")
     return out
 
 
 def make_icns() -> Path:
-    """生成 .icns（macOS 自带 sips + iconutil），优先用 1024px 高清源。"""
-    src = _hires_icon_source()
+    """生成 .icns：十档全部按目标像素原生绘制，不做位图缩放。"""
+    _hires_icon_source()  # 顺手留一份 1024 png
     iconset = WORK / "bibitu.iconset"
     if iconset.exists():
         shutil.rmtree(iconset)
@@ -165,17 +162,47 @@ def make_icns() -> Path:
         for scale in (1, 2):
             px = n * scale
             name = f"icon_{n}x{n}{'@2x' if scale == 2 else ''}.png"
-            subprocess.run(
-                ["sips", "-z", str(px), str(px), str(src), "--out",
-                 str(iconset / name)],
-                check=True, capture_output=True,
-            )
+            _draw_app_icon(px).save(str(iconset / name), "PNG")
     icns = WORK / "bibitu.icns"
     subprocess.run(
         ["iconutil", "-c", "icns", str(iconset), "-o", str(icns)],
         check=True, capture_output=True,
     )
     return icns
+
+
+def make_ico() -> Path:
+    """生成多尺寸 .ico（Windows 任务栏 / 托盘）。
+
+    ICO 的单边字段是 1 字节，256 已经用 0 编码，格式上限就是 256 ——
+    补不了 512，Windows 也不需要更大。
+    """
+    import struct
+
+    from PySide6.QtCore import QBuffer, QIODevice
+
+    WORK.mkdir(parents=True, exist_ok=True)
+    blobs = []
+    for px in ICO_SIZES:
+        buf = QBuffer()
+        buf.open(QIODevice.WriteOnly)
+        _draw_app_icon(px).save(buf, "PNG")
+        blobs.append(bytes(buf.data()))
+        buf.close()
+
+    head = struct.pack("<HHH", 0, 1, len(blobs))
+    offset = 6 + 16 * len(blobs)
+    dirs = b""
+    data = b""
+    for px, blob in zip(ICO_SIZES, blobs):
+        side = 0 if px >= 256 else px
+        dirs += struct.pack("<BBBBHHII", side, side, 0, 0, 1, 32, len(blob), offset)
+        data += blob
+        offset += len(blob)
+
+    out = WORK / "bibitu.ico"
+    out.write_bytes(head + dirs + data)
+    return out
 
 
 def add_data(src: Path, dst: str) -> str:
@@ -195,6 +222,10 @@ def build_one() -> Path:
     entry = work / f"entry_{APP_SLUG}.py"
     entry.write_text(entry_code(APP_SLUG), encoding="utf-8")
     icns = make_icns()
+    # ico 跟 icns 用同一份矢量源重生，两边质感才一致；Windows 端也吃到高分辨率档
+    ico = make_ico()
+    shutil.copy2(ico, ROOT / "assets" / "bibitu.ico")
+    shutil.copy2(ico, ROOT / "apps" / APP_SLUG / "app.ico")
 
     args = [
         "--noconfirm",

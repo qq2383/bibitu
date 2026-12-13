@@ -76,7 +76,7 @@ Everything writable lives under `data/bibitu/`: `settings.json` (theme, language
 
 ## Status
 
-The shell, plugin system, `capture` and `media` plugins are in daily use on Windows. The macOS backend (hotkeys, window picking, full-screen capture, trash) is wired up but **has not been verified on real hardware yet**; recording and click-to-capture-a-window are Windows-only for now. Subtitles, audio-track switching and DRM are not implemented. Full implementation notes and TODO list: [README.zh-CN.md](README.zh-CN.md).
+The shell, plugin system, `capture` and `media` plugins are in daily use on Windows. The macOS backend (hotkeys, window picking, full-screen capture, trash) is wired up but **has not been verified on real hardware yet**; recording and click-to-capture-a-window are Windows-only for now. Subtitles, audio-track switching and DRM are not implemented. [中文说明](README.zh-CN.md).
 
 ## License
 

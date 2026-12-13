@@ -176,13 +176,12 @@ def build_one(slug: str, exe_name: str) -> Path:
 
 
 def _fresh_dist() -> Path:
-    """PyInstaller 自己清目录时会触发沙箱的批量删除拦截，所以永远构建到空目录。"""
-    cand = DIST
-    n = 1
-    while cand.exists() and any(cand.iterdir()):
-        n += 1
-        cand = ROOT / "dist" / f"release{n}"
-    return cand
+    """每次取比现有 release<N> 更大的空目录，不覆盖旧产物。"""
+    nums = []
+    for p in (ROOT / "dist").glob("release*"):
+        if p.is_dir() and p.name[len("release"):].isdigit():
+            nums.append(int(p.name[len("release"):]))
+    return ROOT / "dist" / f"release{max(nums, default=0) + 1}"
 
 
 def main() -> int:

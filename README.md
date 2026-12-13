@@ -1,36 +1,142 @@
-# Bibitu · 一份壳，两个 app
+# Bibitu
 
-PySide6 模块化重写。`core/` 是共用壳，具体产品只是 **壳 + 一份插件清单**：
+<p align="center">
+  <img src="assets/bibitu-logo-transparent.png" alt="Bibitu" width="150">
+</p>
 
-| app | 定位 | 插件清单 |
+<p align="center"><b>Screenshot. Screen recording. Annotated gallery. Video player.</b><br>
+One small desktop app for all four — on Windows and macOS.</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white" alt="Python 3.12+">
+  <img src="https://img.shields.io/badge/Qt-PySide6-41CD52?logo=qt&logoColor=white" alt="PySide6">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-4E5866" alt="Windows / macOS">
+  <img src="https://img.shields.io/badge/license-Apache%202.0-1f6feb" alt="Apache 2.0">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/gallery.png" alt="Bibitu gallery" width="49%">
+  <img src="docs/screenshots/player.png" alt="Bibitu Media player" width="49%">
+</p>
+
+One shell, two apps, both driven by a manifest:
+
+| App | What it does | Plugins |
 |---|---|---|
-| `apps/bibitu` | 截屏 / 看图 / 简单播放 | `capture` + `media` |
-| `apps/player` | 独立视频播放器（Bibitu Media） | `media` |
+| **Bibitu** | Screenshots, recording, gallery, annotated image viewer, casual video playback | `capture` + `media` |
+| **Bibitu Media** | A standalone player for local files and m3u8/HLS streams | `media` |
 
-两个 app 的差别**只写在 manifest.json 里**，代码不分支。壳里一旦出现
-`if app_id == "player"` 这类判断，这套就白搭了 —— 加字段，别加分支。
+The only difference between the two is `manifest.json` — no product-specific branches in the code.
 
-当前阶段：壳 + 插件机制完成；`capture`（截图/录屏/图库/标注）与 `media`
-（播放器内核，两个 app 共用）都已入库。播放器 app 左侧是「最近播放 + 媒体库
-→ 分类 → 条目」三层（条目带名称 / 地址 / 分类，可拖放改分类和排序）、连播、
-列表持久化；m3u8 走本地中转，
-带落盘缓存、6 线程预读和「已缓存」灰带。字幕 / 音轨切换还没做（见文末待办）。
+> Versions: Bibitu 3.0.0-dev1 · Bibitu Media 0.2.0-dev1. In daily use on Windows.
+> The macOS backend (hotkeys, window picking, full-screen capture, trash) is wired up but
+> **has not been verified on real hardware yet**. Recording and click-to-capture-a-window are
+> Windows-only for now. Linux is import-only.
 
-## 跑起来
+## Highlights
 
+**Screenshots** `Alt+Q` — full-screen overlay for region capture; click to grab an entire window,
+even when another window covers it; `Alt+Shift+Q` for a 3-second delay. Full annotation toolkit:
+rectangle, ellipse, arrow, brush, mosaic, text, numbered steps, text extraction, pin-to-screen
+and undo. Everything lands in the gallery automatically. **Pin** keeps a capture on top of
+everything else so you can copy from it without switching windows.
+
+**Screen recording** `Alt+W` — select a region, confirm, record MP4 (H.264 / 30 fps / 10-min cap),
+and it goes into the same gallery. Press the hotkey again to stop. All three global hotkeys are
+remappable in settings; conflicts are rejected up front instead of failing silently.
+
+**Gallery** — a thumbnail wall of captures and recordings. Filter by All / Images / Videos or by
+folder (archive, Desktop, Downloads, Pictures, plus folders you add). Six sort orders × direction
+and three thumbnail sizes, all persisted. Double-click an image to annotate, a video to play, or
+right-click for annotate / reveal / copy path / move to trash.
+
+**Image viewer** — opens straight into annotation mode. Zoom follows the cursor; drag with
+Space + left click, middle click or the empty area; rotate ±90° with annotations intact;
+`←/→` walks the folder; `Ctrl+0` fits to the window and `Ctrl+1` returns to 1:1. Small images
+stay at 1:1 — scaling up only interpolates pixels, it adds no detail.
+
+**Video player** — play on open, frame stepping, eight speed steps from `0.5×` to `3×`, frame
+export, and fullscreen with a floating control bar that hides after 2.2 seconds of mouse idle
+without stealing screen space. Playback position is saved on close, on episode change and every
+15 seconds, so you pick up where you left off. The left panel gives you Recent plays and a
+three-level categorised library with natural sorting (`Episode 2` before `Episode 10`), drag
+reordering and three play modes (sequence / loop / single).
+
+**Network streams** — `.m3u8` goes through a local `127.0.0.1` relay by default: segment caching
+on disk (2 GB cap, least-recently-read evicted) plus six prefetch threads, so scrubbing back never
+re-downloads. The grey band on the seek bar shows how far you've cached. A rejected direct
+connection (403 / HTML instead of media) automatically retries through the relay.
+
+**The shell provides** — four themes (dark, light, cream, pink-white; the Windows title bar
+follows), English and Simplified Chinese (English is the source language — drop in a
+`lang/*.json` to add another), system tray, single-instance activation, global hotkeys and
+plugin fault isolation — a broken plugin is rolled back without killing the others.
+
+## Shortcuts
+
+| Key | Action |
+|---|---|
+| `Alt+Q` | Screenshot (region) |
+| `Alt+Shift+Q` | Delayed screenshot (3 s) |
+| `Alt+W` | Start / stop recording |
+| `Ctrl+D` | Pin image on top |
+| `Ctrl+0` / `Ctrl+1` | Viewer: fit to window / actual size |
+| `←` `→` | Browse images; seek ±5 s while playing |
+| `Space` | Play / pause |
+| `[` `]` | Speed down / up |
+| `Ctrl+E` | Grab a frame (in Bibitu: save PNG and open the annotation window) |
+| `Ctrl+O` / `Ctrl+U` | Player: open file / open URL |
+| `F` / `Esc` | Fullscreen / exit fullscreen |
+| `L` | Player: toggle the side panel |
+| `Home` | Restart from the beginning (clears saved position) |
+| `PageUp` / `PageDown` | Previous / next episode |
+
+## Run it
+
+The only hard dependency is PySide6 (`pip install pyside6`). `winsdk` is optional — without it
+only the text-extraction tool refuses to run.
+
+```bat
+run.bat              rem = Bibitu (apps\bibitu)
+run.bat player       rem = Bibitu Media (apps\player)
 ```
-run.bat              rem = apps\bibitu
-run.bat player       rem = apps\player
-```
 
-手动：
+With a console for debugging:
 
-```
-py -3.12 apps\bibitu\main.py      # 带控制台，调试用
+```bat
+py -3.12 apps\bibitu\main.py
 py -3.12 apps\player\main.py
 ```
 
-需要 Python 3.12 + PySide6 6.x（本机 3.12.10 / 6.12.0）。
+Developed on Python 3.12.10 / PySide6 6.12.0 (QtMultimedia uses the FFmpeg backend, which is
+required for frame extraction).
+
+Portable build (onedir: `apps/`, `plugins/`, `lang/` and `assets/` sit next to the exe, so
+plugins can be dropped in without rebuilding). Each run picks an empty output directory and
+never overwrites a previous build:
+
+```bat
+py -3.12 scripts\build_windows.py
+rem output: dist\release<N>\Bibitu\, BibituMedia\, plus matching zips
+```
+
+## Status
+
+The shell and plugin system are complete. `capture` (screenshot / recording / gallery /
+annotation) and `media` (the player core shared by both apps) are in daily use. Still missing:
+subtitles and audio-track switching, DRM, exporting the playlist as m3u, video thumbnails in
+the gallery and an audio plugin — see "还没接（下一步）" at the bottom of this file.
+
+## License
+
+Apache License 2.0 — see [LICENSE](LICENSE). Commercial use, modification and redistribution
+are allowed as long as the copyright notice and license text are retained.
+
+---
+
+## 开发文档（中文）
+
+下面是原有的实现笔记：目录结构、插件机制、manifest 字段、已做清单与待办。
 
 ## 结构
 
@@ -258,6 +364,10 @@ api.refresh()                      注册完想让界面立刻跟新时调
   `Ctrl+E` 取帧、`Ctrl+O` 打开文件、`↑ ↓` 音量、`M` 静音、`F` 全屏、`Esc` 退全屏、
   `PageUp/PageDown` 换片、`L` 收放列表、`Delete` 从列表移除。
   画面上**单击**暂停（延迟 220ms 判断，不会和双击抢）、**双击**全屏。
+  **全屏控制条**：挂在一个置顶的原生浮层窗上（画面铺满整屏，条压在画面底边，
+  不挤占画面高度），底色取主题面板色 + 72% 不透明度，能透出底下的画面；
+  鼠标停 2.2 秒整条收起、一动就回来（光标压在条上时只重新计时；暂停态不收）。
+  退出全屏后条挂回原布局，恢复不透明。
   **倍速**：底栏那颗文字按钮（`0.5×`～`3×` 八档），点开菜单选，当前档打勾；
   选完写进 `media.json` 的 `player_rate`，下次开窗还是这个速度（音量、窗口位置
   大小也一起记）。**音量**拖到 0 自动静音，拉回来还原，下次开窗沿用。
@@ -276,6 +386,9 @@ api.refresh()                      注册完想让界面立刻跟新时调
   面板右上角「＋」点开是个菜单：**添加视频文件 / 打开链接…**（不再一按就弹文件框）。
   「打开链接」是可拖大的多行输入框（长 m3u8 地址任意位置折行，不再一行截断）。
   续播是静默的 —— 不弹提示，进度自动接上。
+  **主题 / 语言**：控制条**最右端**齿轮「外观」按钮，菜单里选主题（深色/浅色/奶油/粉色）
+  和语言（跟随系统 / 已装语言包），当前项打勾。播放器 app 没壳主窗口和托盘，这是它唯一的
+  切换入口；切换立即整窗重绘（控制条、侧栏、进度条、图标、文字都跟着变），和设置写同一处。
   **左侧面板**（240px）：开关放在控制条**最左端**「列表」按钮（带按下态）和 `L` 快捷键，
   面板顶上不放收起按钮，免得误点把侧栏搞没。每次启动都展开，收起只在本次窗口有效，
   不写盘（避免下次打开「列表没了」）。左边缘也不留常驻窄边。上面「最近播放」，

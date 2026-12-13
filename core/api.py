@@ -306,6 +306,32 @@ class ShellAPI:
     def palette(self) -> th.Palette:
         return self._shell.palette
 
+    def themes(self) -> dict[str, str]:
+        """可选主题 {id: 显示名}。显示名走 T()，跟随当前语言。"""
+        return {tid: T(pal.name) for tid, pal in th.THEMES.items()}
+
+    def languages(self) -> dict[str, str]:
+        """已装语言 {code: 显示名}，含「跟随系统」那一项。"""
+        from . import i18n, settings
+
+        out = {"auto": T("Follow system")}
+        out.update(i18n.languages())
+        return out
+
+    def language_id(self) -> str:
+        """当前语言设置值（可能是 'auto'）。"""
+        from . import settings
+
+        return settings.load().get("language", "auto")
+
+    def set_theme(self, theme_id: str) -> None:
+        """切主题。和壳齿轮菜单同一条路：写盘、换 QSS、逐个喊插件回调。"""
+        self._shell.set_theme(theme_id)
+
+    def set_language(self, code: str) -> None:
+        """切语言。和壳齿轮菜单同一条路：写盘、换 Qt 翻译、逐个喊插件回调。"""
+        self._shell.set_language(code)
+
     def on_theme_changed(self, cb: Callable[[th.Palette], None]) -> None:
         """切主题后回调。插件图标要在里面按新配色重画，否则浅色主题下糊掉。"""
         self._shell.theme_hooks.append((self.owner, cb))

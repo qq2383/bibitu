@@ -585,6 +585,22 @@ class PlaylistPanel(QWidget):
         self._paint()
 
     # ------------------------------------------------------------ 外观
+    def restyle(self, pal) -> None:
+        """切主题：delegate 与条目前景色都吃自绘配色，必须换引用后重画。"""
+        self._palette = pal
+        if hasattr(self, "_delegate"):
+            self._delegate._pal = pal
+        self._paint()
+        # 条目前景（时长/数量）是 setForeground 写死的，重建一遍
+        self._rebuild()
+        self.list.viewport().update()
+
+    def retranslate(self) -> None:
+        """切语言：顶栏文案重建 + 条目文字重算。"""
+        self._paint()
+        self._rebuild()
+        self.list.viewport().update()
+
     def _paint(self) -> None:
         p = self._palette
         self.setStyleSheet(

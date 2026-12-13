@@ -55,7 +55,7 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPalette, QTextOption
 from PySide6.QtMultimedia import QAudioOutput, QMediaMetaData, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
@@ -91,6 +91,7 @@ BUF_TICK_MS = 1200      # 多久问一次中转「缓到第几秒了」。每次
                         # 分片文件，比 0.5 秒省；灰带本来也是慢慢长的
 FS_IDLE_MS = 2200       # 全屏里鼠标停多久把控制条收起来
 FS_WATCH_MS = 200       # 全屏里多久看一眼光标动没动（不靠鼠标事件，见 _fs_watch_tick）
+BAR_H = 56              # 控制条高度；全屏浮层也按这个高贴在屏幕底边
 PROXY_RETIRE_MS = 600   # 换片后旧中转再活多久才真关（让后端先放开那条 socket）
 
 # 播放模式：顺序（播完这集接下一集，到末尾停）/ 列表循环 / 单集循环
@@ -187,6 +188,32 @@ class _UrlDialog(QDialog):
         return "".join(self.edit.toPlainText().split())
 
 
+class _FloatingBar(QWidget):
+    """全屏控制条的宿主：一个贴屏幕底边的原生工具窗。
+
+    QVideoWidget 在 Windows 上是原生窗口，普通 QWidget 浮层会被它盖住
+    （raise_() 也没用）。所以全屏时把控制条摘出来塞进这个原生顶层窗口，
+    靠 WindowStaysOnTopHint 压在视频上面；退出全屏再挂回主布局。
+    """
+
+    def __init__(self, owner: "PlayerWindow") -> None:
+        super().__init__(
+            None,
+            Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+            | Qt.WindowDoesNotAcceptFocus,
+        )
+        self._owner = owner
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setMouseTracking(True)
+
+    def focusInEvent(self, e) -> None:
+        # 哪怕系统硬把焦点塞过来，也立刻还给播放器：空格 / 方向键要走主窗
+        self._owner.activateWindow()
+        self._owner.setFocus()
+        super().focusInEvent(e)
+
+
 class PlayerWindow(QWidget):
     """一扇窗播一段（同目录的视频一起进来，用 ‹ › 翻）。"""
 
@@ -202,7 +229,9 @@ class PlayerWindow(QWidget):
         # 截图工具是从图库点进来的，列表由图库负责，再套一层是重复
         self.list_panel = list_panel
         self.panel = None
-        self.bar = None           # 控制条，_build_bar() 里造；全屏时摘出布局当浮层
+        self.bar = None           # 控制条；全屏时摘出布局，塞进原生浮层窗
+        self.stage = None         # 画面 + 控制条那列布局，摘/挂控制条用
+        self._fs_host = None      # 全屏浮层宿主，首次进全屏时才建
         self._fs_panel = False    # 全屏里列表的独立状态（默认收起，不写盘）
         self._mode = "order"
         self._restored = False    # 列表是从上次的 plist.json 恢复的（不自动播）
@@ -358,11 +387,7 @@ class PlayerWindow(QWidget):
         self._toast.setAlignment(Qt.AlignCenter)
         self._toast.setWordWrap(True)
         self._toast.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self._toast.setStyleSheet(
-            "QLabel#vtoast{background:rgba(12,12,16,205);color:#EDEDF4;"
-            "border-radius:8px;padding:7px 14px;font-size:12px;"
-            "font-family:'Microsoft YaHei';}"
-        )
+        self._toast.setStyleSheet(self._toast_style())
         self._toast.hide()
         self._toast_timer = QTimer(self)
         self._toast_timer.setSingleShot(True)
@@ -385,9 +410,8 @@ class PlayerWindow(QWidget):
         self._buf_timer.setInterval(BUF_TICK_MS)
         self._buf_timer.timeout.connect(self._tick_buf)
 
-        # 全屏自动收条：鼠标停 FS_IDLE_MS 不动，控制条和光标一起藏掉，
-        # 一动鼠标立刻回来。控制条在全屏里是浮层（不占布局），所以收放
-        # 不会让画面跟着变高变矮
+        # 全屏自动收条：鼠标停 FS_IDLE_MS 不动，把整个浮层窗藏掉，
+        # 一动鼠标立刻回来。浮层不占布局，收放不会让画面跟着变高变矮
         self._fs_bar_timer = QTimer(self)
         self._fs_bar_timer.setSingleShot(True)
         self._fs_bar_timer.setInterval(FS_IDLE_MS)
@@ -437,8 +461,9 @@ class PlayerWindow(QWidget):
         stage.setContentsMargins(0, 0, 0, 0)
         stage.setSpacing(0)
         stage.addWidget(self.video, 1)
-        # 控制条由 _build_bar() 造好，挂进布局这件事记下来：全屏时要从
-        # 布局里摘出来改成浮层，退出全屏再挂回去
+        self.stage = stage
+        # 控制条由 _build_bar() 造好；全屏时从这段布局摘出去塞进浮层窗，
+        # 退出全屏再挂回来（顺序记在 self.stage 里）
         self.bar = self._build_bar()
         stage.addWidget(self.bar)
         root.addLayout(stage, 1)
@@ -461,6 +486,12 @@ class PlayerWindow(QWidget):
         self._apply_min_width()
         self._sync_panel_visuals()   # 控制条「列表」按钮的按下态跟初始配置对齐
 
+        # 主题/语言跟着壳走。用 api 的回调而不是自己 import core 全局 ——
+        # 切主题是壳统一发令（写盘 + 换 QSS + 通知所有插件），这里只管重绘自己。
+        if api is not None:
+            api.on_theme_changed(lambda *_: self._restyle())
+            api.on_language_changed(lambda *_: self._retranslate())
+
         if self.paths:
             cur = self.paths[self.idx] if self.idx < len(self.paths) else ""
             if self._restored and is_url(cur):
@@ -480,7 +511,7 @@ class PlayerWindow(QWidget):
     def _build_bar(self) -> QWidget:
         bar = QWidget(self)
         bar.setObjectName("vbar")
-        bar.setFixedHeight(56)
+        bar.setFixedHeight(BAR_H)
         h = QHBoxLayout(bar)
         h.setContentsMargins(10, 0, 10, 0)
         h.setSpacing(8)
@@ -613,20 +644,39 @@ class PlayerWindow(QWidget):
             h.addWidget(self.btn_mode)
             self._sync_mode()
 
+        # 外观（主题 / 语言）：播放器 app 没壳主窗、没托盘，齿轮菜单够不着，
+        # 所以在控制条自己放一个。截图工具里那扇播放窗也带，切主题同步重绘。
+        from core.icons import gear_icon
+
+        self.btn_look = self._btn(gear_icon(self._icol(), 18), T("Appearance"))
+        self.btn_look.clicked.connect(lambda *_: self._appearance_menu())
+        h.addWidget(self.btn_look)
+
         self._paint_bar(bar)
+        QTimer.singleShot(0, self._fit_bar)
         return bar
 
-    def _paint_bar(self, bar: QWidget) -> None:
+    def _paint_bar(self, bar: QWidget, floating: bool = False) -> None:
         """控制条现取主题色。只给这一块设样式 —— 窗口级 setStyleSheet 会把
         壳的全局样式顶掉，顶栏/按钮全变系统灰（看图窗踩过这个坑）。
+
+        floating=True（全屏浮层）：底色取主题面板色但压到 72% 不透明度，
+        让底下画面透出来一点；去掉上边框，视觉上就是压在画面上的一条。
 
         进度条不在 QSS 里 —— 它是自绘的（seekbar.SeekBar），颜色从
         set_colors() 灌进去。这里留一条 QSlider#vseek 的 QSS 反而会干扰
         自绘控件的 sizeHint，所以整段不写。
         """
         p = self._pal()
+        if floating:
+            c = QColor(p.panel)
+            bg = f"rgba({c.red()},{c.green()},{c.blue()},184)"
+            edge = "none"
+        else:
+            bg = p.panel
+            edge = f"1px solid {p.line}"
         bar.setStyleSheet(
-            f"#vbar{{background:{p.panel};border-top:1px solid {p.line};}}"
+            f"#vbar{{background:{bg};border-top:{edge};}}"
             f"#vbar QLabel#vtime{{color:{p.muted};font-size:12px;"
             "font-family:'Microsoft YaHei';min-width:82px;}"
             f"QSlider#vvol::groove:horizontal{{height:3px;background:{p.line};"
@@ -1114,6 +1164,7 @@ class PlayerWindow(QWidget):
         self._panel_open = not self._panel_open
         self._sync_panel_visuals()
         self._apply_min_width()
+        QTimer.singleShot(0, self._place_toast)   # 侧栏一开合，画面区的 x 偏移就变了
         self._say(T("Playlist shown") if self._panel_open else T("Playlist hidden"))
 
     def _sync_mode(self) -> None:
@@ -1368,20 +1419,45 @@ class PlayerWindow(QWidget):
         else:
             self._enter_full()
 
-    def _enter_full(self) -> None:
-        """全屏 = 只留画面：左侧列表临时收起（不动 panel_open，退出时按原样回来），
-        控制条照旧留在布局里，靠收起 / 放出腾地方。
+    def _ensure_fs_host(self) -> "_FloatingBar":
+        """浮层宿主懒加载：不看全屏的窗口连这个原生窗都不建。"""
+        if self._fs_host is None:
+            self._fs_host = _FloatingBar(self)
+            h = QHBoxLayout(self._fs_host)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.setSpacing(0)
+        return self._fs_host
 
-        为什么不把条做成压在画面上的浮层：QVideoWidget 是原生窗口，原生窗口
-        永远盖在非原生兄弟控件上面，浮层条会被视频吃掉（raise_() 也没用）。
-        旧播放器踩过同一个坑，结论是「条留在布局里、收起时让画面涨上去」。
+    def _fs_bar_geometry(self) -> QRect:
+        """贴窗口当前所在屏幕的底边（多屏时别跑到另一块屏上去）。"""
+        scr = self.screen() or QGuiApplication.primaryScreen()
+        g = scr.geometry()
+        return QRect(g.x(), g.y() + g.height() - BAR_H, g.width(), BAR_H)
+
+    def _enter_full(self) -> None:
+        """全屏 = 画面铺满整屏，控制条摘出布局、浮在画面底边。
+
+        QVideoWidget 是原生窗口，普通 QWidget 浮层会被它盖住（raise_() 也没用），
+        所以控制条挂到一个原生工具窗上，靠置顶压在视频上面。这样收放条
+        不再挤占画面高度，和网页播放器那种「压在画面上的控制条」一致。
         """
         self.showFullScreen()
         self.btn_fs.setIcon(icons.fullscreen_icon(exit_=True))
         self.btn_fs.setToolTip(T("Exit full screen (Esc)"))
         self._fs_panel = False
         self._sync_panel_visuals()
-        self.bar.setVisible(True)
+
+        host = self._ensure_fs_host()
+        self.stage.removeWidget(self.bar)
+        self.bar.setParent(host)
+        host.layout().addWidget(self.bar)
+        host.setGeometry(self._fs_bar_geometry())
+        self._paint_bar(self.bar, floating=True)
+        host.show()
+        host.raise_()
+        QTimer.singleShot(0, self._fit_bar)
+        QTimer.singleShot(0, self._place_toast)   # 画面区变成整屏，空窗提示跟着居中
+
         self._wake_fs()
         self._fs_pos = QCursor.pos()
         self._fs_watch.start()
@@ -1392,21 +1468,29 @@ class PlayerWindow(QWidget):
         self.btn_fs.setToolTip(T("Full screen (F)"))
         self._fs_watch.stop()
         self._fs_bar_timer.stop()
-        self.bar.setVisible(True)
+        if self._fs_host is not None:
+            self._fs_host.hide()
+            self._fs_host.layout().removeWidget(self.bar)
+            self.bar.setParent(self)
+            self.stage.addWidget(self.bar)
+            self._paint_bar(self.bar)
+            QTimer.singleShot(0, self._fit_bar)
+            QTimer.singleShot(0, self._place_toast)   # 画面区缩回窗口，重新居中
         self._fs_panel = False
         self._sync_panel_visuals()   # 全屏期间怎么折腾都还原到窗口态的配置
 
     def _wake_fs(self) -> None:
-        """有鼠标动 / 按键：把控制条放出来，重新开始计时。
+        """有鼠标动 / 按键：把浮层放出来，重新开始计时。
 
-        只放条，不碰光标 —— 条要是没露出来（另一种渲染后端、或者抢焦点失败），
+        只放浮层，不碰光标 —— 条要是没露出来（另一种渲染后端、或者抢焦点失败），
         至少鼠标还在，不至于连点哪儿都看不见。
         """
         if not self.isFullScreen():
             return
         self._fs_pos = QCursor.pos()
-        if not self.bar.isVisible():
-            self.bar.setVisible(True)      # 布局把画面让回 56px
+        if self._fs_host is not None and not self._fs_host.isVisible():
+            self._fs_host.show()
+            self._fs_host.raise_()
         self._fs_bar_timer.start()
 
     def _fs_watch_tick(self) -> None:
@@ -1420,11 +1504,15 @@ class PlayerWindow(QWidget):
             return
         if QCursor.pos() != self._fs_pos:
             self._wake_fs()
+        # 点回画面会让主窗（也是置顶窗）跳到浮层前面，把条盖住；
+        # 浮层露着的时候定期抬一下 Z 序，保证它一直压在视频上
+        if self._fs_host is not None and self._fs_host.isVisible():
+            self._fs_host.raise_()
 
     def _fs_idle(self) -> None:
-        """全屏里闲置到点：把控制条收起来（画面顺势涨满）。
+        """全屏里闲置到点：把整个浮层藏起来，画面本来就是铺满的不用再涨。
 
-        光标正压在控制条上（人要去点按钮，但手停了）就只重新计时、不收，
+        光标正压在浮层上（人要去点按钮，但手停了）就只重新计时、不收，
         否则会把用户准备点的按钮从脚底下抽走。
         """
         if not self.isFullScreen():
@@ -1434,12 +1522,13 @@ class PlayerWindow(QWidget):
         if self.player.playbackState() != QMediaPlayer.PlayingState:
             self._fs_bar_timer.start()
             return
-        if not self.bar.isVisible():
+        host = self._fs_host
+        if host is None or not host.isVisible():
             return
-        if self.bar.geometry().contains(self.mapFromGlobal(QCursor.pos())):
+        if host.geometry().contains(QCursor.pos()):
             self._fs_bar_timer.start()
             return
-        self.bar.setVisible(False)
+        host.hide()
 
     # ------------------------------------------------------------ 状态回填
     def _on_pos(self, ms: int) -> None:
@@ -1679,14 +1768,25 @@ class PlayerWindow(QWidget):
         self._toast.raise_()
         self._toast_timer.start(SAY_MS)
 
-    def _show_empty(self) -> None:
-        self._empty.setText(
-            T("Drop a video here · Ctrl+O opens a file · Ctrl+U opens a link")
+    def _empty_text(self) -> str:
+        return T("Drop a video here · Ctrl+O opens a file · Ctrl+U opens a link")
+
+    def _toast_style(self) -> str:
+        return (
+            "QLabel#vtoast{background:rgba(12,12,16,205);color:#EDEDF4;"
+            "border-radius:8px;padding:7px 14px;font-size:12px;"
+            "font-family:'Microsoft YaHei';}"
         )
+
+    def _show_empty(self) -> None:
+        self._empty.setText(self._empty_text())
         self._empty.adjustSize()
-        self._place_toast()
+        # 先 show 再定位：_place_toast() 只摆「已经可见」的空窗提示，
+        # 顺序反了它会一直停在 (0,0)，正好压在左侧栏顶部的按钮上
         self._empty.show()
         self._empty.raise_()
+        self._place_toast()
+        QTimer.singleShot(0, self._place_toast)   # 首帧布局可能还没算出来
         self.setWindowTitle(T(CFG.title))
         self.btn_play.setIcon(icons.play_icon())
         self.btn_prev.setEnabled(False)
@@ -1747,6 +1847,128 @@ class PlayerWindow(QWidget):
         # exec() 收的是全局坐标，别再混一个 move() —— 两个一起用位置会飘
         g = self.btn_rate.mapToGlobal(QPoint(0, 0))
         m.exec(QPoint(g.x() - 2, g.y() - m.sizeHint().height() - 6))
+
+    def _build_appearance_menu(self, m: QMenu) -> None:
+        """填外观菜单内容。拆出来是为了能离屏验证，不必弹真菜单卡事件循环。"""
+        api = self.api
+        if api is None:
+            return
+
+        # 主题
+        try:
+            themes = api.themes()
+            cur_theme = api.theme_id
+        except Exception:
+            themes, cur_theme = {}, ""
+        if themes:
+            tm = m.addMenu(T("Theme"))
+            for tid, name in themes.items():
+                a = tm.addAction(name)
+                a.setCheckable(True)
+                a.setChecked(tid == cur_theme)
+                a.triggered.connect(lambda *_, t=tid: api.set_theme(t))
+
+        # 语言（含「跟随系统」）
+        try:
+            langs = api.languages()
+            cur_lang = api.language_id()
+        except Exception:
+            langs, cur_lang = {}, ""
+        if langs:
+            lm = m.addMenu(T("Language"))
+            for code, name in langs.items():
+                a = lm.addAction(name)
+                a.setCheckable(True)
+                a.setChecked(code == cur_lang)
+                a.triggered.connect(lambda *_, c=code: api.set_language(c))
+
+    def _appearance_menu(self) -> None:
+        """在外观按钮上方弹出菜单。控制条贴底边，往下弹会出屏。"""
+        if self.api is None:
+            return
+        m = QMenu(self)
+        self._build_appearance_menu(m)
+        g = self.btn_look.mapToGlobal(QPoint(0, 0))
+        m.exec(QPoint(g.x() - 2, g.y() - m.sizeHint().height() - 6))
+
+    def _restyle(self) -> None:
+        """切主题后整窗重绘：控制条 / 图标 / 侧栏 / 进度条 / 标题栏。"""
+        p = self._pal()
+        if self.bar is not None:
+            self._paint_bar(self.bar, floating=self.isFullScreen())
+        # 图标：chevron 吃主题色，列表/倍速/外观的齿轮按新色重画
+        from core.icons import gear_icon
+
+        if getattr(self, "btn_prev", None) is not None:
+            self.btn_prev.setIcon(icons.chevron_icon(p.icon, True))
+            self.btn_next.setIcon(icons.chevron_icon(p.icon, False))
+        if getattr(self, "btn_list", None) is not None:
+            self.btn_list.setIcon(icons.list_icon(p.icon))
+            self.btn_list.setStyleSheet(
+                "QPushButton{background:transparent;border:none;"
+                f"color:{p.text};font-size:12px;font-family:'Microsoft YaHei';}}"
+                f"QPushButton:checked{{background:{p.hover};"
+                f"color:{p.accent};border-radius:4px;}}"
+                f"QPushButton:hover{{color:{p.accent};}}"
+            )
+        if getattr(self, "btn_rate", None) is not None:
+            self.btn_rate.setStyleSheet(
+                "QPushButton{background:transparent;border:none;"
+                f"color:{p.text};"
+                "font-size:12px;font-family:'Microsoft YaHei';}"
+                f"QPushButton:hover{{color:{p.accent};}}"
+            )
+        if getattr(self, "btn_mode", None) is not None:
+            self.btn_mode.setStyleSheet(
+                "QPushButton{background:transparent;border:none;"
+                f"color:{p.text};font-size:12px;font-family:'Microsoft YaHei';}}"
+                f"QPushButton:hover{{color:{p.accent};}}"
+            )
+        if getattr(self, "btn_look", None) is not None:
+            self.btn_look.setIcon(gear_icon(p.icon, 18))
+        if getattr(self, "slider", None) is not None:
+            from core import theme as th
+
+            self.slider.set_colors(
+                p.accent,
+                th.mix(p.panel, p.text, 0.22),
+                th.mix(p.panel, p.text, 0.45),
+                p.text,
+            )
+        if self.panel is not None:
+            self.panel.restyle(p)
+        if self._toast is not None:
+            self._toast.setStyleSheet(self._toast_style())
+        self.update()
+
+    def _retranslate(self) -> None:
+        """切语言后刷新已建控件的文字。"""
+        if getattr(self, "btn_list", None) is not None:
+            self.btn_list.setText(T("List"))
+            self.btn_list.setToolTip(
+                T("Hide playlist (L)") if self._panel_open else T("Show playlist (L)")
+            )
+        if getattr(self, "btn_prev", None) is not None:
+            self.btn_prev.setToolTip(T("Previous video"))
+            self.btn_next.setToolTip(T("Next video"))
+            self.btn_back.setToolTip(T("Back one frame"))
+            self.btn_fwd.setToolTip(T("Forward one frame"))
+            self.btn_play.setToolTip(T("Play / Pause (Space)"))
+            self.btn_vol.setToolTip(
+                T("Unmute (M)") if self.audio.isMuted() else T("Mute (M)")
+            )
+            self.btn_fs.setToolTip(
+                T("Exit full screen (Esc)") if self.isFullScreen() else T("Full screen (F)")
+            )
+        if getattr(self, "btn_rate", None) is not None:
+            self.btn_rate.setToolTip(T("Playback speed ([ / ])"))
+        if getattr(self, "btn_look", None) is not None:
+            self.btn_look.setToolTip(T("Appearance"))
+        self._sync_mode()
+        if self.panel is not None:
+            self.panel.retranslate()
+        if self._empty is not None and not self.paths:
+            self._empty.setText(self._empty_text())
 
     def _set_rate(self, r: float) -> None:
         self._rate = r
@@ -1963,6 +2185,11 @@ class PlayerWindow(QWidget):
         # 释放解码器：不 stop 的话后台还在跑，句柄也占着文件
         self.player.stop()
         self.player.setSource(QUrl())
+        # 浮层是独立顶层窗，不随父窗销毁；关窗时一起收掉
+        if self._fs_host is not None:
+            self._fs_host.close()
+            self._fs_host.deleteLater()
+            self._fs_host = None
         super().closeEvent(e)
         if self.quit_on_close:
             # 播放器 app 只有一个窗口：关掉它就是退出，别留个空进程
@@ -1974,6 +2201,7 @@ class PlayerWindow(QWidget):
 
     def showEvent(self, e) -> None:
         super().showEvent(e)
+        QTimer.singleShot(0, self._place_toast)   # 首帧布局落定后再摆浮层
         if not self._centered_once:
             self._centered_once = True
             if S.load().get("win_x") < 0:
@@ -1983,7 +2211,29 @@ class PlayerWindow(QWidget):
         # keyPressEvent；不设的话空格、方向键会被系统当成「没处理」
         self.setFocus()
 
+    def _fit_bar(self) -> None:
+        """控制条空间不够时收起次要按钮，保住进度条至少 140px。
+
+        加外观按钮后按钮总宽逼近 700px，1000px 窗口列表一占就把进度条
+        挤到 40px —— 已播那截整个被手柄盖住，等于进度条废了。逐帧有
+        `,` / `.` 快捷键、音量有 M 静音，窄窗时收起来不丢功能。
+        """
+        if self.bar is None:
+            return
+        need = 140
+        # 用固定尺寸算，不看实时 width —— 隐藏后 width 变 0，下次会误判成
+        # 「宽够了」又显示出来，来回抖。按钮尺寸在 _build_bar 里都写死了。
+        fixed = 46 + 34 * 5 + 40 + 46 + 34 + 46 + 34 + 116 + 8 * 13 + 20
+        tight = self.bar.width() - fixed < need
+
+        for b in (getattr(self, "btn_back", None), getattr(self, "btn_fwd", None)):
+            if b is not None:
+                b.setVisible(not tight)
+        if getattr(self, "vol", None) is not None:
+            self.vol.setVisible(not tight)
+
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
         # 提示条 / 空窗提示是绝对定位的浮层，窗口一缩放就得跟着重新摆
         self._place_toast()
+        self._fit_bar()

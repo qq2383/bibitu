@@ -417,12 +417,19 @@ class StreamCache:
             old = now - mtime > keep_days * 86400
             if not old and total <= max_bytes:
                 break
+            # 只按「真的删掉了」扣账。Windows 上正被 ffmpeg / 预读线程打开的
+            # 分片 os.remove 会失败：旧代码照样 total -= size，账本假降到 2G
+            # 以内就收手，盘上文件一个没少 —— 实测涨到 2.85G 就是这么来的。
+            gone = False
             for q in (p, p[:-4] + ".type"):
                 try:
                     os.remove(q)
+                    if q == p:
+                        gone = True
                 except Exception:
-                    break          # 删不掉（正在读）就跳下一块
-            total -= size
+                    continue       # 这一个删不掉，再试配套的 .type
+            if gone:
+                total -= size      # 没删掉就不扣，循环继续找删得动的旧块
 
 
 def _fetch_bytes(url: str, cfg: dict, limit: int = CACHE_MAX_OBJ):

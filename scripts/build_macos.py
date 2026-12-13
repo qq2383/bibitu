@@ -93,8 +93,13 @@ def _hires_icon_source() -> Path:
     """合成 1024px 高清图标源：透明兔子 logo 叠到粉色圆角底上。
 
     assets/bibitu-256.png 只有 256px，icns 里的 512/1024 全靠放大，Dock 和
-     Finder 大图标下糊成一团。仓库里有 1024px 的透明 logo，叠回同款粉底
-     (#FFE8EE, 22% 圆角) 就是真高清源。没有透明 logo 时退回 256 那张。
+     Finder 大图标下糊成一团。仓库里有 1024px 的透明 logo，叠回粉底就是真
+     高清源。没有透明 logo 时退回 256 那张。
+
+    小尺寸（Dock 32px）下发虚的根因是白兔叠浅粉底对比度太低。这里做两件事：
+      · 粉底从 #FFE8EE 加深到 #FFD0DE
+      · 给白兔描一圈深粉边（剪影八方向微偏移铺边，再把原兔子叠回）
+    这样 32px 下轮廓立得住，大尺寸也不突兀。
     """
     from PySide6.QtCore import QRectF, Qt
     from PySide6.QtGui import QColor, QImage, QPainter
@@ -111,16 +116,39 @@ def _hires_icon_source() -> Path:
     src = QImage(str(logo))
     if src.isNull():
         return fallback
+    scaled = src.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    ox, oy = (size - scaled.width()) // 2, (size - scaled.height()) // 2
+
+    # 兔子剪影：保留原 alpha，把像素全染成描边色
+    stroke = QImage(scaled.size(), QImage.Format_ARGB32)
+    stroke.fill(Qt.transparent)
+    sp = QPainter(stroke)
+    sp.drawImage(0, 0, scaled)
+    sp.setCompositionMode(QPainter.CompositionMode_SourceIn)
+    sp.fillRect(stroke.rect(), QColor("#C9788F"))
+    sp.end()
+
     canvas = QImage(size, size, QImage.Format_ARGB32)
     canvas.fill(Qt.transparent)
     p = QPainter(canvas)
     p.setRenderHint(QPainter.Antialiasing, True)
-    p.setBrush(QColor("#FFE8EE"))
+    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    p.setBrush(QColor("#FFD0DE"))
     p.setPen(Qt.NoPen)
     p.drawRoundedRect(QRectF(0, 0, size, size), size * 0.22, size * 0.22)
-    scaled = src.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-    p.drawImage((size - scaled.width()) // 2, (size - scaled.height()) // 2, scaled)
+
+    # 八方向偏移铺出描边环：正交 off、斜向 off*0.707，宽度均匀。
+    # off=22 @1024 → 32px 下约 0.7px，刚好够立住轮廓。
+    off = 22
+    diag = 16
+    for dx, dy in (
+        (off, 0), (-off, 0), (0, off), (0, -off),
+        (diag, diag), (diag, -diag), (-diag, diag), (-diag, -diag),
+    ):
+        p.drawImage(ox + dx, oy + dy, stroke)
+    p.drawImage(ox, oy, scaled)   # 原兔子叠回中心，描边只在边缘露出来
     p.end()
+    WORK.mkdir(parents=True, exist_ok=True)
     canvas.save(str(out), "PNG")
     return out
 

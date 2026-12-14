@@ -14,10 +14,21 @@ permissions:
 
 jobs:
   macos:
-    name: macOS x64
-    # 项目产物是 x86_64，必须用 Intel runner；macos-latest 已经是 arm64 了
-    runs-on: macos-15-intel
+    name: macOS ${{ matrix.arch }}
+    # PyInstaller 按宿主架构打包，所以要出两个包就得用两种 runner：
+    # macos-15-intel 是 x86_64，macos-15 是 arm64（macos-14 起 arm64 是默认）
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x64
+            lipo: x86_64
+          - runner: macos-15
+            arch: arm64
+            lipo: arm64
     steps:
       - uses: actions/checkout@v4
 
@@ -37,13 +48,17 @@ jobs:
         run: |
           VER=$(python -c "import json;print(json.load(open('apps/bibitu/manifest.json'))['version'])")
           APP=$(ls -d dist/release*/Bibitu.app | sort -V | tail -1)
-          ditto -c -k --sequesterRsrc --keepParent "$APP" "Bibitu-${VER}-macOS-x64.zip"
-          ls -lh Bibitu-*-macOS-x64.zip
+          # 落盘前先自证架构，免得 arm64 job 里出了个 x64 包还照样发出去
+          echo "host arch: $(uname -m)"
+          lipo -archs "$APP/Contents/MacOS/Bibitu" | tee archs.txt
+          grep -qw "${{ matrix.lipo }}" archs.txt
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "Bibitu-${VER}-macOS-${{ matrix.arch }}.zip"
+          ls -lh Bibitu-*-macOS-*.zip
 
       - uses: actions/upload-artifact@v4
         with:
-          name: macos
-          path: Bibitu-*-macOS-x64.zip
+          name: macos-${{ matrix.arch }}
+          path: Bibitu-*-macOS-${{ matrix.arch }}.zip
           if-no-files-found: error
 
   windows:

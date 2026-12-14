@@ -3,7 +3,7 @@
   "slug": "bibitu",
   "name": "Bibitu",
   "title": "Bibitu",
-  "version": "3.0.0-dev1",
+  "version": "3.0.0-dev2",
   "icon": "app.ico",
   "plugins": [
     "capture",

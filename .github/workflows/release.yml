@@ -17,6 +17,7 @@ jobs:
     name: macOS x64
     # 项目产物是 x86_64，必须用 Intel runner；macos-latest 已经是 arm64 了
     runs-on: macos-15-intel
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -48,17 +49,20 @@ jobs:
   windows:
     name: Windows x64
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
+          # winsdk 只有 cp38-cp312 的 wheel，3.13 上 pip 会转去源码编译
+          # C++/WinRT 绑定，十几分钟不动 —— 固定 3.12
+          python-version: "3.12"
 
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pyinstaller PySide6 winsdk
+          python -m pip install --only-binary=:all: --no-cache-dir pyinstaller PySide6 winsdk
 
       - name: Build
         run: python scripts/build_windows.py

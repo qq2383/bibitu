@@ -25,7 +25,7 @@ class AppConfig:
     slug: str = "bibitu"
     name: str = "Bibitu"
     title: str = "比比图"
-    version: str = "3.0.0-dev2"
+    version: str = "3.0.0-dev3"
     # 相对 manifest 所在目录的图标路径
     icon: str = ""
     # 插件白名单：None = 装 plugins/ 下全部；[] = 一个都不装

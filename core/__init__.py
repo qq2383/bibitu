@@ -20,6 +20,6 @@
 """
 
 # 壳自身的版本（与各 app 的版本无关，app 的版本在 manifest 里）
-CORE_VERSION = "3.0.0-dev2"
+CORE_VERSION = "3.0.0-dev3"
 
 __all__ = ["CORE_VERSION"]

@@ -148,18 +148,50 @@ def _table(code: str, depth: int = 0) -> dict[str, str]:
 # ---------------------------------------------------------------- 切换
 def system_lang() -> str:
     """跟随系统界面语言。Qt 的 uiLanguages 比 locale 可靠，Windows 中文是
-    zh-Hans-CN 这种写法，统一成 zh_CN。"""
+    zh-Hans-CN 这种写法。按「已装的语言包」匹配，不写死 zh/en：
+
+    1. 精确匹配（忽略大小写、- 换 _）：ja-JP -> ja_JP
+    2. 语言部分唯一命中：ja / ja-Hans-JP -> 唯一的 ja_* 包
+    3. 同语言多地区时按地区对：zh-Hans-CN -> zh_CN，zh-Hant-TW -> zh_TW
+    4. 都没有 -> 源语言
+    """
     try:
         from PySide6.QtCore import QLocale
 
-        for tag in QLocale.system().uiLanguages():
-            t = tag.replace("-", "_").lower()
-            if t.startswith("zh"):
-                return "zh_CN"
-            if t.startswith("en"):
-                return "en_US"
+        tags = QLocale.system().uiLanguages()
     except Exception as e:
         log(f"取系统语言失败，用源语言: {e}")
+        return SOURCE
+
+    avail = list(languages().keys())
+    for tag in tags:
+        t = tag.replace("-", "_").lower()
+        for code in avail:                                   # 1. 精确
+            if code.lower() == t:
+                return code
+        parts = [p for p in t.split("_") if p]
+        if not parts:
+            continue
+        lang = parts[0]
+        same = [c for c in avail if c.lower().split("_")[0] == lang]   # 2. 同语言
+        if not same:
+            continue
+        if len(same) == 1:
+            return same[0]
+        regions = [p for p in parts[1:] if len(p) == 2]                 # 3. 地区
+        for r in regions:
+            for c in same:
+                if r in c.lower().split("_")[1:]:
+                    return c
+        scripts = [p for p in parts[1:] if p in ("hans", "hant")]      # 3b. 简繁（港澳台）
+        if any(r in ("hk", "mo") for r in regions):
+            scripts.append("hant")
+        for s in scripts:
+            want = "tw" if s == "hant" else "cn"
+            for c in same:
+                if want in c.lower().split("_")[1:]:
+                    return c
+        return sorted(same)[0]
     return SOURCE
 
 

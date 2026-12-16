@@ -348,7 +348,8 @@ def ocr_image(img: QImage):
         from winsdk.windows.storage import StorageFile, FileAccessMode
     except ImportError as e:
         raise RuntimeError(T(
-            "OCR components are missing. Install with://n    pip install winsdk"
+            "OCR components are missing. Install with:\n"
+            "    pip install winsdk"
         )) from e
 
     eng = OcrEngine.try_create_from_user_profile_languages()
@@ -2316,7 +2317,8 @@ class AnnoEditor(QWidget):
                 QApplication.restoreOverrideCursor()
 
         if not text.strip() or not words:
-            self._show_ocr_error("这块区域里没认出文字。\n试试把区域拉大一点，或者避开图片背景/花屏。")
+            self._show_ocr_error(T("No text recognized in this area.\n"
+                                   "Try a larger selection, or avoid image backgrounds / noisy screens."))
             return
 
         # 词框是图像像素坐标，换回宿主坐标，才能跟着区域走。
@@ -2367,7 +2369,7 @@ class AnnoEditor(QWidget):
         box.show()
 
     def _show_ocr_error(self, msg):
-        self._show_ocr_bar(msg.replace("\n", " ") + " · Esc 关闭", clickable=False)
+        self._show_ocr_bar(msg.replace("\n", " ") + T(" · Esc to close"), clickable=False)
 
     # ---------- 插件挂载（见 plugins.py）
     def _bind_plugin_actions(self):
@@ -2593,7 +2595,7 @@ class AnnoEditor(QWidget):
             return
         default_name = self.default_save_path(".png")
         path, _ = QFileDialog.getSaveFileName(
-            self, "保存图片", default_name, naming.save_filter(),
+            self, T("Save image"), default_name, naming.save_filter(),
         )
         if not path:
             self.after_save_cancel()

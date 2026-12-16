@@ -45,8 +45,9 @@ def _fatal(text: str) -> None:
         box = QMessageBox()
         box.setIcon(QMessageBox.Critical)
         box.setWindowTitle(CFG.name)
-        box.setText(f"{CFG.name} 启动失败")
-        box.setInformativeText(f"{text}\n\n完整日志：{log_path()}")
+        box.setText(i18n.T("{app} failed to start").format(app=CFG.name))
+        box.setInformativeText(i18n.T("{error}\n\nFull log: {path}").format(
+            error=text, path=log_path()))
         box.exec()
     except Exception:
         pass

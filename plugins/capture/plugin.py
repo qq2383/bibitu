@@ -165,7 +165,8 @@ def _record() -> None:
 
         _flow = RecordingFlow(_api, _on_record_finish)
 
-    starting = not _flow.is_busy() and not _flow.is_recording()
+    starting = (not _flow.is_busy() and not _flow.is_recording()
+                and not _flow.is_stopping())
     if starting:
         # 遮罩抓整屏，主窗留着等于把录像带进自己的窗口
         _hide_main()

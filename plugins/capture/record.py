@@ -51,6 +51,10 @@ class RecordingFlow(QObject):
     def is_recording(self) -> bool:
         return self._rec is not None and self._rec.is_recording()
 
+    def is_stopping(self) -> bool:
+        """已点停止、编码器还在封口。这期间再按录屏键不能当成「新开一次」。"""
+        return self._rec is not None and self._rec.is_stopping()
+
     def is_busy(self) -> bool:
         """确认条开着、或者正等那 160ms。这期间再按按钮 = 取消，不叠遮罩。"""
         return self._prompt is not None or self._pending or self._overlay is not None
@@ -58,13 +62,20 @@ class RecordingFlow(QObject):
     # ------------------------------------------------------------------ 入口
     def toggle(self) -> None:
         """顶栏/托盘那个「录屏」按钮。录制中再点 = 停止。"""
-        if self.is_recording():
-            self._rec.stop()
+        if self.is_recording() or self.is_stopping():
+            self._request_stop()
             return
         if self.is_busy():
             self._cancel()
             return
         self._open_overlay()
+
+    def _request_stop(self) -> None:
+        """统一的停止入口：先把控制条置灰，再让录制器收尾。"""
+        if self._bar is not None:
+            self._bar.set_stopping()
+        if self._rec is not None and self._rec.is_recording():
+            self._rec.stop()
 
     def _open_overlay(self) -> None:
         app = QApplication.instance()
@@ -184,6 +195,8 @@ class RecordingFlow(QObject):
             self._rec = recorder.Recorder(self)
             self._rec.finished.connect(self._on_done)
             self._rec.failed.connect(self._on_failed)
+            # 任何来源的停止（点按钮/热键/到 10 分钟/抓帧出错）都要把控制条置灰
+            self._rec.stopping.connect(self._on_rec_stopping)
         # 边框窗保留到录制全程：它已用 setMask 挖空成只有一圈边框，选区内部
         # 不占鼠标事件，用户仍能操作被录的那个程序。
         err = self._rec.start(rect, path)
@@ -194,7 +207,7 @@ class RecordingFlow(QObject):
             return
 
         self._bar = recorder.RecordBar()
-        self._bar.stop_requested.connect(self._rec.stop)
+        self._bar.stop_requested.connect(self._request_stop)
         self._rec.progress.connect(self._bar.set_elapsed)
         self._bar.place(rect)
         log(
@@ -202,6 +215,10 @@ class RecordingFlow(QObject):
             f"@({rect.x()},{rect.y()}) -> {path}"
         )
         self.api.status(T("Recording… click Stop when you're done"))
+
+    def _on_rec_stopping(self) -> None:
+        if self._bar is not None:
+            self._bar.set_stopping()
 
     def _on_done(self, path: str, hit_limit: bool) -> None:
         self._close_bar()

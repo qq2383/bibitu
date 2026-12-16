@@ -31,6 +31,7 @@
 """
 
 import os
+import sys
 
 from PySide6.QtCore import (QElapsedTimer, QObject, QPoint, QRect, QRectF,
                             QSize, Qt, QTimer, QUrl, Signal)
@@ -52,17 +53,51 @@ from .platform_backend import make_grabber
 def _keep_visible_when_app_inactive(widget):
     """macOS: Qt.Tool 窗实际是 NSPanel，默认 hidesOnDeactivate=1 —— app 一失活
     就被系统隐藏。录制时用户要点框内其它程序操作，Bibitu 立刻失活，边框窗和
-    控制条就跟着消失（连「停止」都点不到）。这里把该属性关掉。
+    控制条就跟着消失（连「停止」都点不到）。这里把该属性关掉，并允许它跟着
+    进入全屏 Space（否则被录程序一切全屏，控制条就看不见了）。
 
-    PyObjC 是可选依赖，没装就跳过（退化成原行为，不崩）。Windows 上下面是
-    QWidget 而不是 NSPanel，hasattr 判断后自然 no-op。
+    先走 PyObjC；没装或调用失败时用 ctypes 直接发 Objective-C 消息兜底。
+    Windows 上直接 return（下面两个条件都不满足）。
     """
+    if sys.platform != "darwin":
+        return
+    wid = int(widget.winId())
+    # 1) PyObjC
     try:
         import objc
-        view = objc.objc_object(c_void_p=int(widget.winId()))
+        view = objc.objc_object(c_void_p=wid)
         ns = view.window()
-        if ns is not None and hasattr(ns, "setHidesOnDeactivate_"):
-            ns.setHidesOnDeactivate_(False)
+        if ns is not None:
+            if hasattr(ns, "setHidesOnDeactivate_"):
+                ns.setHidesOnDeactivate_(False)
+            if hasattr(ns, "setCollectionBehavior_") and hasattr(ns, "collectionBehavior"):
+                # CanJoinAllSpaces(1) | FullScreenAuxiliary(1<<8)
+                ns.setCollectionBehavior_(int(ns.collectionBehavior()) | 0x1 | 0x100)
+            return
+    except Exception:
+        pass
+    # 2) ctypes 兜底（不依赖 PyObjC）
+    try:
+        import ctypes
+        import ctypes.util
+        lib = ctypes.CDLL(ctypes.util.find_library("objc") or "/usr/lib/libobjc.A.dylib")
+        sel = lib.sel_registerName
+        sel.restype = ctypes.c_void_p
+        sel.argtypes = [ctypes.c_char_p]
+        addr = ctypes.cast(lib.objc_msgSend, ctypes.c_void_p).value
+
+        def send(restype, *argtypes):
+            return ctypes.CFUNCTYPE(restype, ctypes.c_void_p, ctypes.c_void_p,
+                                    *argtypes)(addr)
+
+        ns = send(ctypes.c_void_p)(wid, sel(b"window"))
+        if not ns:
+            return
+        send(None, ctypes.c_bool)(ns, sel(b"setHidesOnDeactivate:"), False)
+        get_cb = send(ctypes.c_ulong)
+        set_cb = send(None, ctypes.c_ulong)
+        cb = get_cb(ns, sel(b"collectionBehavior"))
+        set_cb(ns, sel(b"setCollectionBehavior:"), cb | 0x1 | 0x100)
     except Exception:
         pass
 
@@ -126,9 +161,12 @@ class Recorder(QObject):
     finished = Signal(str, bool)
     failed = Signal(str)
     progress = Signal(int)
+    stopping = Signal()             # 已点停止/开始收尾，等编码器封口
 
     MAX_MS = 10 * 60 * 1000      # 单次上限 10 分钟
     FRAME_MS = 33                # 目标 30fps；抓不动就自然掉帧，不影响时长
+    SEAL_GRACE_MS = 250          # 收到 StoppedState 后再等编码器写完尾巴
+    SEAL_TIMEOUT_MS = 3000       # 收尾兜底：编码器一直不回 StoppedState 就强收
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -150,10 +188,21 @@ class Recorder(QObject):
         self._tick = QTimer(self)
         self._tick.setInterval(200)
         self._tick.timeout.connect(self._on_tick)
+        # 收尾定时器：正常 250ms 等尾帧 / 兜底 3s 强收。用成员 QTimer 而不是
+        # singleShot，_cleanup() 里能停掉，避免旧录制的回调打到下一次录制上。
+        self._seal_timer = QTimer(self)
+        self._seal_timer.setSingleShot(True)
+        self._seal_timer.timeout.connect(self._seal)
+        self._start_timer = QTimer(self)
+        self._start_timer.setSingleShot(True)
+        self._start_timer.timeout.connect(self._check_started)
 
     # ---- 状态
     def is_recording(self) -> bool:
         return self._rec is not None and not self._stopping
+
+    def is_stopping(self) -> bool:
+        return self._rec is not None and self._stopping
 
     def elapsed_ms(self) -> int:
         return self._clock.elapsed() if self._clock.isValid() else 0
@@ -217,7 +266,7 @@ class Recorder(QObject):
         self._rec.record()
         # record() 是异步的：状态要等事件循环转起来才变 Recording。
         # 所以这里不能同步判断成败，350ms 后回头看一眼。
-        QTimer.singleShot(350, self._check_started)
+        self._start_timer.start(350)
 
         self._timer.start(self.FRAME_MS)
         self._tick.start()
@@ -279,17 +328,38 @@ class Recorder(QObject):
         if self._rec is None or self._stopping:
             return
         self._stopping = True
+        self.stopping.emit()
         self._timer.stop()
         self._tick.stop()
+        self._start_timer.stop()
+        # 已经是 StoppedState（编码器启动失败 / 启动期报错）时调 stop() 是空操作，
+        # 不会发 recorderStateChanged → _seal() 永远等不到。这里记下停止前的状态，
+        # 停止前就是 Stopped 的直接收尾，否则照旧等 StoppedState 信号。
+        try:
+            was_stopped = (
+                self._rec.recorderState()
+                == QMediaRecorder.RecorderState.StoppedState
+            )
+        except Exception:
+            was_stopped = False
         try:
             self._rec.stop()      # 异步：等 StoppedState 再确认文件
         except Exception:
             self._seal()
+            return
+        if was_stopped:
+            self._seal()
+        elif not self._seal_timer.isActive():
+            # 兜底：编码器一直不回 StoppedState 也要收尾，不能把控制条/停止键
+            # 永远晾在那。到了时间强行 _seal()（文件大小不够会走失败提示）。
+            # 若 stop() 同步发了 StoppedState，_on_state 已经排好 250ms 的收尾，
+            # 别再拿 3s 把它覆盖掉。
+            self._seal_timer.start(self.SEAL_TIMEOUT_MS)
 
     def _on_state(self, st):
         if st == QMediaRecorder.RecorderState.StoppedState and self._stopping:
             # 停完还要等编码器把尾巴写完，读太早会读到 0 字节
-            QTimer.singleShot(250, self._seal)
+            self._seal_timer.start(self.SEAL_GRACE_MS)
 
     def _on_error(self, _err, msg):
         self._err = str(msg or "")
@@ -297,6 +367,10 @@ class Recorder(QObject):
 
     # ---- 收尾
     def _seal(self):
+        if self._rec is None:          # 已收尾过（兜底定时器/重复回调）
+            return
+        self._seal_timer.stop()
+        self._start_timer.stop()
         path = self._path
         hit = self._hit_limit
         err = self._err
@@ -321,6 +395,8 @@ class Recorder(QObject):
         try:
             self._timer.stop()
             self._tick.stop()
+            self._seal_timer.stop()
+            self._start_timer.stop()
         except Exception:
             pass
         if self._grab is not None:
@@ -356,6 +432,7 @@ class RecordBar(QWidget):
         self._ms = 0
         self._blink = True
         self._danger = False     # 快用满 10 分钟 / 已经贴进选区里
+        self._stopping = False   # 已点停止，等编码器封口：按钮置灰不可再点
 
         self.btn = QPushButton(T("Stop"), self)
         self.btn.setCursor(Qt.PointingHandCursor)
@@ -368,6 +445,7 @@ class RecordBar(QWidget):
             }
             QPushButton:hover { background: #ef4444; }
             QPushButton:pressed { background: #b91c1c; }
+            QPushButton:disabled { background: #5b1a1a; color: #b4b4bb; }
         """)
         self.btn.setGeometry(0, 0, 76, 30)
 
@@ -385,13 +463,25 @@ class RecordBar(QWidget):
         self._danger = self._ms >= Recorder.MAX_MS - 60_000
         self.update()
 
+    def set_stopping(self):
+        """停止已触发：置灰按钮，收尾期间不再响应点击。"""
+        if self._stopping:
+            return
+        self._stopping = True
+        self.btn.setEnabled(False)
+        self.update()
+
     def _on_blink(self):
         self._blink = not self._blink
+        # 别的置顶窗可能压到控制条上：跟着红点节奏把自己提回最上层
+        if self.isVisible():
+            self.raise_()
         self.update()
 
     def showEvent(self, e):
         super().showEvent(e)
         _keep_visible_when_app_inactive(self)
+        self.raise_()
 
     # ---- 画
     def paintEvent(self, _e):
@@ -448,10 +538,12 @@ def _place_near(w: QWidget, sel: QRect, gap: int = 10, min_w: int = 0):
         if scr.contains(QRect(pt, size)):
             w.move(pt)
             w.show()
+            w.raise_()
             return
     w.move(max(scr.left(), sel.right() - size.width() - gap),
            max(scr.top(), sel.bottom() - size.height() - gap))
     w.show()
+    w.raise_()
 
 
 _BTN_START = """

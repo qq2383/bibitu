@@ -341,6 +341,13 @@ def export_table(root: Path, code: str, out: str | None) -> int:
 
 
 def main() -> int:
+    # 英文 Windows runner（GitHub Actions）控制台编码是 cp1252，本脚本会打印
+    # 中文/日文/韩文/俄文，不强制 UTF-8 会 UnicodeEncodeError 退出 1。
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent,

@@ -34,6 +34,10 @@ One desktop tool for the whole capture-to-annotation workflow — on Windows and
 
 **The shell provides** — four themes (dark, light, cream, pink-white; the Windows title bar follows), English and Simplified Chinese (English is the source language — drop in a `lang/*.json` to add another), system tray, single-instance activation, global hotkeys and plugin fault isolation — a broken plugin is rolled back without killing the others.
 
+## Plugins
+
+Bibitu supports plugins. A plugin is an independent, optional extension loaded from the `plugins/` directory beside the app — it is not part of Bibitu itself. The app provides the loading mechanism and a stable API; a plugin's features, availability and terms are set by its own provider.
+
 ## Shortcuts
 
 | Key | Action |
@@ -76,7 +80,7 @@ Everything writable lives under `data/bibitu/`: `settings.json` (theme, language
 
 ## Status
 
-The shell, plugin system, `capture` and `media` plugins are in daily use on Windows. On macOS, hotkeys, whole-window capture, screen recording, window picking and trash are wired up; window picking and permission probing require PyObjC. Subtitles, audio-track switching and DRM are not implemented. [中文说明](README.zh-CN.md).
+The shell and plugin system are in daily use on Windows. On macOS, hotkeys, whole-window capture, screen recording, window picking and trash are wired up; window picking and permission probing require PyObjC. Subtitles, audio-track switching and DRM are not implemented. [中文说明](README.zh-CN.md).
 
 ## License
 

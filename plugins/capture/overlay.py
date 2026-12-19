@@ -92,6 +92,8 @@ class Overlay(AnnoEditor):
     finished = Signal()
     # 录制模式：框选完成就把矩形交出去，自己不截也不存
     area_selected = Signal(QRect, str)
+    # 录制确认阶段拖 handle / 挪选区后发，宿主据此更新录制矩形和确认条位置
+    selection_changed = Signal(QRect)
 
     def __init__(self, record_mode=False):
         super().__init__()
@@ -399,7 +401,8 @@ class Overlay(AnnoEditor):
         p.setBrush(Qt.NoBrush)
         p.drawRect(sel.adjusted(0, 0, -1, -1))
 
-        if self.state == "editing":
+        # 录屏确认阶段（done）遮罩不收，也得让用户看见 handle 才能调框
+        if self.state in ("editing", "done"):
             self._paint_handles(p)
             # 这时候画面里是那个窗口的完整内容，不是屏幕上看到的（它可能被
             # 盖着）。明说一句，免得用户以为截错了。
@@ -556,6 +559,20 @@ class Overlay(AnnoEditor):
             return
         pos = e.position().toPoint()
 
+        if self.state == "done":
+            # 录屏确认阶段：遮罩不收，只让拖 handle / 挪整框，不碰标注、不重画框。
+            # 这样画完还能调整大小和位置，宿主靠 selection_changed 跟着更新录制区。
+            for i, r in enumerate(self._handle_rects()):
+                if r.adjusted(-3, -3, 3, 3).contains(pos):
+                    self.drag_handle = i
+                    self.anchor = pos
+                    self._orig_sel = QRect(self.selection)
+                    return
+            if self.selection.contains(pos):
+                self.moving = True
+                self.move_off = pos - self.selection.topLeft()
+            return
+
         if self.state == "editing":
             # 记一次按下前的状态，双击改字时用来回滚误画的形状
             self._press_len = len(self.shapes)
@@ -643,6 +660,8 @@ class Overlay(AnnoEditor):
 
         if self.drag_handle >= 0:
             self._resize_by_handle(pos)
+            if self.state == "done":
+                self.selection_changed.emit(QRect(self.selection))
             self.update()
             return
 
@@ -654,7 +673,11 @@ class Overlay(AnnoEditor):
                 # 标注是屏幕绝对坐标，选区整体挪了，标注得跟着挪
                 for s in self.shapes:
                     s.move_by(d.x(), d.y())
-            self._place_bar()
+            # done 态是录屏确认阶段，不能弹截图的标注工具条
+            if self.state != "done":
+                self._place_bar()
+            if self.state == "done":
+                self.selection_changed.emit(QRect(self.selection))
             self.update()
             return
 
@@ -664,7 +687,7 @@ class Overlay(AnnoEditor):
         self.update_cursor(pos)
 
     def update_cursor(self, pos):
-        if self.state == "editing":
+        if self.state in ("editing", "done"):
             cursors = [Qt.SizeFDiagCursor, Qt.SizeVerCursor, Qt.SizeBDiagCursor,
                        Qt.SizeHorCursor, Qt.SizeFDiagCursor, Qt.SizeVerCursor,
                        Qt.SizeBDiagCursor, Qt.SizeHorCursor]
@@ -727,7 +750,8 @@ class Overlay(AnnoEditor):
 
         if self.drag_handle >= 0:
             self.drag_handle = -1
-            self._place_bar()
+            if self.state != "done":
+                self._place_bar()
             self.update()
             return
 

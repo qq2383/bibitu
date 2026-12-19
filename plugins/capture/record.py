@@ -89,6 +89,8 @@ class RecordingFlow(QObject):
             return
         self._overlay.area_selected.connect(self._on_area)
         self._overlay.finished.connect(self._on_overlay_closed)
+        # 确认阶段遮罩不收，用户还能拖 handle / 挪框；实时同步到录制矩形
+        self._overlay.selection_changed.connect(self._on_selection_changed)
         self._overlay.show()
         self._overlay.raise_()
         self._overlay.activateWindow()
@@ -99,11 +101,17 @@ class RecordingFlow(QObject):
     def _on_area(self, rect: QRect, title: str) -> None:
         self._rect = QRect(rect)
         self._title = title or ""
-        # 独立的录制区域框：遮罩收起后仍套在录制区外圈，一路显示到录制结束。
+        # 确认阶段遮罩不收，框由遮罩自己画（含 handle）。独立蓝框推迟到
+        # _start 真正开录时再建 —— 那时遮罩才收，需要它继续圈住录制区。
         self._close_region_frame()
-        self._region_frame = recorder.RecordRegionFrame(rect)
-        self._region_frame.show()
         QTimer.singleShot(200, self._ask)
+
+    def _on_selection_changed(self, rect: QRect) -> None:
+        """确认阶段用户在遮罩上拖了框：更新录制矩形 + 让确认条跟过去。"""
+        self._rect = QRect(rect)
+        if self._prompt is not None:
+            # 不抢焦点：用户正在遮罩上拖 handle，抢焦点会打断拖动
+            self._prompt.place(rect, focus=False)
 
     def _on_overlay_closed(self) -> None:
         # 框完也会走 finished（Overlay.close_overlay 自己发的），
@@ -127,9 +135,9 @@ class RecordingFlow(QObject):
         self._prompt.start_requested.connect(self._begin)
         self._prompt.cancel_requested.connect(self._cancel)
         self._prompt.place(rect)
-        # 确认条已弹并置顶，现在才收遮罩：框一直显示到这一刻，中间没有裸屏空窗。
-        # _on_overlay_closed 看到 _rect 非空 + _prompt 非空，不会误报「取消」。
-        self._close_overlay()
+        # 遮罩不收 —— 用户还能拖 handle / 挪框调整录制区。遮罩留到 _begin
+        # (真开始录制) 时才关。确认条由 _place_near 自己 raise，这里不要动
+        # 遮罩的层级，否则会把刚弹出来的确认条盖住、按钮点不到。
 
     def _cancel(self) -> None:
         self._close_prompt()
@@ -170,13 +178,17 @@ class RecordingFlow(QObject):
                 pass
 
     def _begin(self) -> None:
-        rect = QRect(self._rect)
+        rect = QRect(self._rect)   # 已被 selection_changed 更新成调整后的框
         self._rect = QRect()
         self._close_prompt()
         if rect.width() < 32 or rect.height() < 32:
+            self._close_overlay()
             self.on_finish(False)
             return
+        # 真要开录了才收遮罩：否则遮罩全屏置顶会把录制画面全挡住。
+        # _pending=True 让 _on_overlay_closed 不误报「取消」。
         self._pending = True
+        self._close_overlay()
         QTimer.singleShot(160, lambda: self._start(rect))
 
     # ------------------------------------------------------------------ 录制
@@ -197,8 +209,12 @@ class RecordingFlow(QObject):
             self._rec.failed.connect(self._on_failed)
             # 任何来源的停止（点按钮/热键/到 10 分钟/抓帧出错）都要把控制条置灰
             self._rec.stopping.connect(self._on_rec_stopping)
-        # 边框窗保留到录制全程：它已用 setMask 挖空成只有一圈边框，选区内部
-        # 不占鼠标事件，用户仍能操作被录的那个程序。
+        # 遮罩已收，建独立蓝框套在录制区外圈，一路显示到录制结束。它用
+        # setMask 挖空成只有一圈边框，选区内部不占鼠标事件，用户仍能操作被录程序。
+        self._close_region_frame()
+        self._region_frame = recorder.RecordRegionFrame(rect)
+        self._region_frame.show()
+
         err = self._rec.start(rect, path)
         if err:
             log(f"[capture] 录屏无法开始: {err}")

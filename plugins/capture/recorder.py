@@ -525,7 +525,9 @@ def _place_near(w: QWidget, sel: QRect, gap: int = 10, min_w: int = 0):
     只要它落进选区，就会被 GDI 一起抓进去 —— 所以优先放外面，
     实在没地方才贴选区右下角。
     """
-    scr = QGuiApplication.primaryScreen().geometry()
+    # 用 availableGeometry 而非 geometry：后者含任务栏那一条，选区贴底时
+    # 「下方」候选会算进任务栏区域 —— 判定在屏内，实际被任务栏盖住点不到。
+    scr = QGuiApplication.primaryScreen().availableGeometry()
     w.adjustSize()
     size = QSize(max(w.sizeHint().width(), min_w), w.height())
     w.resize(size)
@@ -540,8 +542,10 @@ def _place_near(w: QWidget, sel: QRect, gap: int = 10, min_w: int = 0):
             w.show()
             w.raise_()
             return
-    w.move(max(scr.left(), sel.right() - size.width() - gap),
-           max(scr.top(), sel.bottom() - size.height() - gap))
+    # 兜底也要钳进工作区，不能宽到任务栏底下 / 顶部菜单栏上
+    px = min(max(scr.left(), sel.right() - size.width() - gap), scr.right() - size.width())
+    py = min(max(scr.top(), sel.bottom() - size.height() - gap), scr.bottom() - size.height())
+    w.move(px, py)
     w.show()
     w.raise_()
 
@@ -641,7 +645,8 @@ class RecordPrompt(QWidget):
         p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 11, 11)
         p.end()
 
-    def place(self, sel: QRect):
+    def place(self, sel: QRect, focus: bool = True):
         _place_near(self, sel)
-        self.activateWindow()
-        self.setFocus()
+        if focus:
+            self.activateWindow()
+            self.setFocus()

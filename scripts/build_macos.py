@@ -278,19 +278,21 @@ def build_one() -> Path:
     app_res.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "apps" / APP_SLUG / "manifest.json", app_res / "manifest.json")
 
-    # 可写目录留空壳，首次启动自动建
-    (macos / "data").mkdir(exist_ok=True)
+    # 注意：不要在 bundle 内建 data/。可写文件一旦落进 Contents/MacOS，
+    # 运行期写日志/设置就会破坏 ad-hoc 签名封条，Gatekeeper 拦掉双击启动。
+    # core.paths.data_dir() 在 mac 打包版把数据放到
+    # ~/Library/Application Support/Bibitu/<slug>/，bundle 内保持只读。
 
     (macos / "README.txt").write_text(
         f"{meta['name']} {version} (macOS)\n\n"
         "首次截图会要「屏幕与系统音频录制」权限，去系统设置勾上后必须重启 app。\n"
-        "配置 / 日志在 Bibitu.app/Contents/MacOS/data/ 下。\n"
+        "配置 / 日志在 ~/Library/Application Support/Bibitu/ 下。\n"
         "adhoc 签名每次重打包授权会失效，重新勾一次即可。\n",
         encoding="utf-8",
     )
 
     # PyInstaller 签名发生在 BUNDLE 阶段，之后我们又往 Contents/MacOS 塞了
-    # plugins/lang/assets/data/README.txt —— 这些新增文件不在原来的签名记录
+    # plugins/lang/assets/README.txt —— 这些新增文件不在原来的签名记录
     # 里，codesign --verify 会报 "a sealed resource is missing or invalid"，
     # 真机上可能被 Gatekeeper 拦。所有文件就位后统一重签一次。
     # 顺手把 manifest 的版本号写进 Info.plist（PyInstaller 默认写 0.0.0）。
